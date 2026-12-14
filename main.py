@@ -8,7 +8,21 @@ import time
 import traceback
 from pathlib import Path
 
-from src.config import PROJECT_ROOT, REQUIRE_FACEBOOK_UPLOAD, REQUIRE_REAL_VIDEO
+from src.cinematic import (
+    atomic_write_json,
+    generate_scene_image,
+    is_lesson_complete,
+    mark_published,
+    pending_publish_fields,
+    redact_secrets,
+)
+from src.config import (
+    GENERATED_SCENES,
+    PROJECT_ROOT,
+    REQUIRE_FACEBOOK_UPLOAD,
+    REQUIRE_GENERATED_SCENES,
+    REQUIRE_REAL_VIDEO,
+)
 from src.generator import (
     generate_curriculum,
     generate_lesson_content,
@@ -37,8 +51,10 @@ def validate_runtime():
     missing = []
     if not os.getenv("GOOGLE_API_KEY", "").strip():
         missing.append("GOOGLE_API_KEY")
-    if REQUIRE_REAL_VIDEO and not os.getenv("PEXELS_API_KEY", "").strip():
+    if REQUIRE_REAL_VIDEO and not GENERATED_SCENES and not os.getenv("PEXELS_API_KEY", "").strip():
         missing.append("PEXELS_API_KEY (مطلوب للفيديو الحقيقي)")
+    if GENERATED_SCENES and not os.getenv("PEXELS_API_KEY", "").strip():
+        print("ℹ️ PEXELS_API_KEY غير مضبوط: لا يوجد رجوع احتياطي لمقاطع حقيقية عند فشل توليد المشاهد.")
     if not shutil.which("ffmpeg"):
         missing.append("ffmpeg")
     if REQUIRE_REAL_VIDEO and not shutil.which("ffprobe"):
@@ -48,18 +64,11 @@ def validate_runtime():
     if missing:
         raise RuntimeError("متطلبات التشغيل غير مكتملة: " + ", ".join(missing))
 def upload_facebook_or_raise(video_path, title, description):
-    """Publish to Facebook when enabled and log errors instead of crashing the script."""
-    if not REQUIRE_FACEBOOK_UPLOAD:
-        return None
-    try:
-        facebook_id = upload_to_facebook(video_path, title, description)
-        if not facebook_id:
-            print("⚠️ تحذير: فشل رفع الفيديو إلى Facebook. تحقق من إعدادات الحساب وصفحة المطورين.")
-            return None
-        return facebook_id
-    except Exception as e:
-        print(f"⚠️ خطأ أثناء محاولة الرفع إلى فيسبوك ولكن السكربت مستمر: {e}")
-        return None
+    """Publish to Facebook; a required failure must fail the run loudly."""
+    facebook_id = upload_to_facebook(video_path, title, description)
+    if not facebook_id:
+        raise RuntimeError("Facebook upload returned no video ID.")
+    return facebook_id
 
 
 
@@ -69,28 +78,31 @@ def get_content_plan():
     if not CONTENT_PLAN_FILE.exists():
         print("📄 content_plan.json not found. Generating new plan...")
         new_plan = generate_curriculum()
-        with open(CONTENT_PLAN_FILE, 'w') as f:
-            json.dump(new_plan, f, ensure_ascii=False, indent=2)
+        atomic_write_json(CONTENT_PLAN_FILE, new_plan)
         print(f"✅ New curriculum saved to {CONTENT_PLAN_FILE}")
         return new_plan
-    else:
-        try:
-            with open(CONTENT_PLAN_FILE, 'r') as f:
-                plan = json.load(f)
-            if not plan.get("lessons") or not isinstance(plan["lessons"], list):
-                raise ValueError("⚠️ Invalid or empty lesson plan detected.")
-            return plan
-        except Exception as e:
-            print(f"❌ ERROR loading existing plan: {e}. Regenerating...")
-            new_plan = generate_curriculum()
-            with open(CONTENT_PLAN_FILE, 'w') as f:
-                json.dump(new_plan, f, ensure_ascii=False, indent=2)
-            return new_plan
+    try:
+        with open(CONTENT_PLAN_FILE, 'r', encoding='utf-8') as f:
+            plan = json.load(f)
+        if not plan.get("lessons") or not isinstance(plan["lessons"], list):
+            raise ValueError("Invalid or empty lesson plan detected.")
+        return plan
+    except Exception as error:
+        # Never silently regenerate: that would erase publish ids and
+        # republish old lessons. Back the corrupt file up and stop.
+        backup = CONTENT_PLAN_FILE.with_name(
+            f"content_plan.corrupt-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}.json"
+        )
+        CONTENT_PLAN_FILE.replace(backup)
+        raise RuntimeError(
+            f"content_plan.json is corrupt ({redact_secrets(error)}). "
+            f"Backed up to {backup}; restore it before rerunning so "
+            "published lessons are not duplicated."
+        ) from error
 
 
 def update_content_plan(plan):
-    with open(CONTENT_PLAN_FILE, 'w') as f:
-        json.dump(plan, f, ensure_ascii=False, indent=2)
+    atomic_write_json(CONTENT_PLAN_FILE, plan)
 
 
 def save_lesson_content(lesson, lesson_content):
@@ -114,8 +126,17 @@ def save_lesson_content(lesson, lesson_content):
 
 
 
-def produce_lesson_videos(lesson, lesson_content=None, run_id=None):
+def produce_lesson_videos(lesson, lesson_content=None, run_id=None, save_state=None):
+    """Produce and publish one lesson, deduplicating every platform.
+
+    ``save_state`` is called immediately after each successful upload so a
+    later failure can never lose a published id and cause a duplicate.
+    """
     print(f"\n▶️ Starting production for Lesson: '{lesson['title']}'")
+    if is_lesson_complete(lesson, require_facebook=REQUIRE_FACEBOOK_UPLOAD) \
+            and lesson.get("instagram_id"):
+        print("ℹ️ Lesson already published everywhere; skipping production.")
+        return lesson["youtube_id"]
     unique_id = run_id or f"{datetime.datetime.now().strftime('%Y%m%d')}_{lesson['chapter']}_{lesson['part']}"
 
     if lesson_content is None:
@@ -129,38 +150,76 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None):
     print(f"🎙️ Voice: {selected_voice_ar}")
 
     print("\n--- Producing Long-Form Video (Arabic) ---")
-
-    intro_slide = {"title": lesson['title'], "content": "", "search_query": lesson['title']}
-    outro_slide = {"title": "شكرًا على المشاهدة!", "content": "اشترك في القناة واضغط زر الإعجاب!", "search_query": "subscribe channel"}
+    intro_slide = {
+        "title": lesson['title'], "content": "",
+        "search_query": lesson['title'],
+        "image_prompt": (
+            "grand cinematic establishing scene introducing the story of "
+            f"{lesson['title']}, ancient architecture and warm dawn light"
+        ),
+    }
+    outro_slide = {
+        "title": "شكرًا على المشاهدة!",
+        "content": "اشترك في القناة واضغط زر الإعجاب!",
+        "search_query": "subscribe channel",
+        "image_prompt": (
+            "peaceful cinematic sunrise over an ancient city library, "
+            "golden light through tall arched windows, hopeful mood"
+        ),
+    }
     all_slides = [intro_slide] + lesson_content['long_form_slides'] + [outro_slide]
-
     slide_scripts_ar = [
         lesson['title'],
         *[s['content'] for s in lesson_content['long_form_slides']],
         "شكرًا على المشاهدة. اشترك في القناة واضغط زر الإعجاب لمزيد من المحتوى."
     ]
-
     slide_audio_paths_ar = []
     for i, script in enumerate(slide_scripts_ar):
         audio_path = OUTPUT_DIR / f"audio_slide_{i+1}_{unique_id}_ar.mp3"
-        wav_path = text_to_speech(script, audio_path, voice=selected_voice_ar)
-        slide_audio_paths_ar.append(wav_path)
+        slide_audio_paths_ar.append(
+            text_to_speech(script, audio_path, voice=selected_voice_ar)
+        )
     print(f"🎧 Total slide audios (AR): {len(slide_audio_paths_ar)}")
 
     slide_dir = OUTPUT_DIR / f"slides_long_{unique_id}"
+    scene_cache_dir = OUTPUT_DIR / "scene_cache"
     slide_paths = []
+    scene_images = []
     for i, slide in enumerate(all_slides):
+        generated_scene = None
+        if GENERATED_SCENES:
+            try:
+                generated_scene = generate_scene_image(
+                    slide.get("image_prompt")
+                    or f"cinematic historical scene about {slide.get('title', lesson['title'])}",
+                    scene_cache_dir,
+                )
+            except Exception as error:
+                message = redact_secrets(error)
+                if REQUIRE_GENERATED_SCENES:
+                    raise RuntimeError(
+                        f"Generated scene failed for section {i + 1} and "
+                        f"REQUIRE_GENERATED_SCENES=true: {message}"
+                    ) from error
+                print(
+                    f"⚠️ Generated scene failed for section {i + 1} "
+                    f"({message}); falling back to stock footage."
+                )
+        if generated_scene:
+            slide_paths.append(generated_scene)
+            scene_images.append(generated_scene)
+            continue
         fallback_path = None
         if not REQUIRE_REAL_VIDEO:
             fallback_path = generate_visuals(
-                output_dir=slide_dir,
-                video_type="long",
-                slide_content=slide,
-                slide_number=i + 1,
-                total_slides=len(all_slides),
+                output_dir=slide_dir, video_type="long", slide_content=slide,
+                slide_number=i + 1, total_slides=len(all_slides),
             )
         video_path = OUTPUT_DIR / "media" / f"long_{unique_id}_{i + 1}.mp4"
-        real_video_path = get_pexels_video(slide.get("search_query") or slide.get("title", lesson["title"]), "long", video_path)
+        real_video_path = get_pexels_video(
+            slide.get("search_query") or slide.get("title", lesson["title"]),
+            "long", video_path,
+        )
         if real_video_path:
             slide_paths.append(real_video_path)
         elif REQUIRE_REAL_VIDEO:
@@ -172,118 +231,140 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None):
 
     long_video_path = OUTPUT_DIR / f"long_video_{unique_id}.mp4"
     print(f"🎥 Creating long video at: {long_video_path}")
-    create_video(slide_paths, slide_audio_paths_ar, long_video_path, 'long')
-
+    create_video(
+        slide_paths, slide_audio_paths_ar, long_video_path, 'long',
+        captions=slide_scripts_ar, allow_images=True,
+    )
     long_thumb_path = generate_visuals(
-        output_dir=OUTPUT_DIR,
-        video_type='long',
-        thumbnail_title=lesson['title']
+        output_dir=OUTPUT_DIR, video_type='long',
+        thumbnail_title=lesson['title'],
+        background_path=scene_images[0] if scene_images else None,
+        output_name=unique_id,
     )
 
     print("\n--- Producing Short Video ---")
-    # short_script = f"{lesson_content['short_form_highlight']}"
     short_script_ar = lesson_content.get('arabic_highlight') or lesson_content.get('short_form_highlight', '')
-    short_audio_ar = text_to_speech(short_script_ar, OUTPUT_DIR / f"short_audio_{unique_id}_ar.mp3", voice=selected_voice_ar)
-
-    short_slide_dir = OUTPUT_DIR / f"slides_short_{unique_id}"
-    short_slide_content = {
-        "title": "نصيحة سريعة",
-        "content": f"{lesson_content['short_form_highlight']}\n\n#مطورو_الذكاء_الاصطناعي",
-    }
-    short_slide_path = None
-    if not REQUIRE_REAL_VIDEO:
-        short_slide_path = generate_visuals(
-            output_dir=short_slide_dir,
-            video_type="short",
-            slide_content=short_slide_content,
-            slide_number=1,
-            total_slides=1,
-        )
-    short_visual_path = OUTPUT_DIR / "media" / f"short_{unique_id}.mp4"
-    short_media_path = get_pexels_video(lesson["title"], "short", short_visual_path)
-    if not short_media_path:
-        if REQUIRE_REAL_VIDEO:
-            raise RuntimeError(
-                f"لم يتم العثور على مقطع فيديو حقيقي للفيديو القصير: {lesson['title']}"
+    short_audio_ar = text_to_speech(
+        short_script_ar, OUTPUT_DIR / f"short_audio_{unique_id}_ar.mp3",
+        voice=selected_voice_ar,
+    )
+    if scene_images:
+        # Reuse a generated scene, cover-cropped to vertical in create_video.
+        short_media_path = scene_images[len(scene_images) // 2]
+    else:
+        short_slide_path = None
+        if not REQUIRE_REAL_VIDEO:
+            short_slide_path = generate_visuals(
+                output_dir=OUTPUT_DIR / f"slides_short_{unique_id}",
+                video_type="short",
+                slide_content={
+                    "title": "نصيحة سريعة",
+                    "content": lesson_content['short_form_highlight'],
+                },
+                slide_number=1, total_slides=1,
             )
-        short_media_path = short_slide_path
-
+        short_visual_path = OUTPUT_DIR / "media" / f"short_{unique_id}.mp4"
+        short_media_path = get_pexels_video(lesson["title"], "short", short_visual_path)
+        if not short_media_path:
+            if REQUIRE_REAL_VIDEO:
+                raise RuntimeError(
+                    f"لم يتم العثور على مقطع فيديو حقيقي للفيديو القصير: {lesson['title']}"
+                )
+            short_media_path = short_slide_path
     short_video_path = OUTPUT_DIR / f"short_video_{unique_id}.mp4"
     print(f"🎥 Creating short video at: {short_video_path}")
-    create_video([short_media_path], [short_audio_ar], short_video_path, 'short')
-
+    create_video(
+        [short_media_path], [short_audio_ar], short_video_path, 'short',
+        captions=[short_script_ar], allow_images=True,
+    )
     short_thumb_path = generate_visuals(
-        output_dir=OUTPUT_DIR,
-        video_type='short',
-        thumbnail_title=f"نصيحة سريعة: {lesson['title']}"
+        output_dir=OUTPUT_DIR, video_type='short',
+        thumbnail_title=f"نصيحة سريعة: {lesson['title']}",
+        background_path=scene_images[0] if scene_images else None,
+        output_name=unique_id,
     )
 
-    print("\n📤 Uploading to YouTube...")
+    print("\n📤 Publishing (deduplicated per platform)...")
     hashtags = lesson_content.get("hashtags", "#تاريخ #قصص #أسرار")
     arabic_title = lesson_content.get("arabic_title") or lesson["title"]
     arabic_desc = lesson_content.get("arabic_description") or lesson["title"]
     arabic_tags = lesson_content.get("arabic_tags") or "تاريخ,قصص,أسرار,حقائق,عربي"
     long_desc = f"{arabic_desc}\n\n{hashtags}"
+    highlight = " ".join(
+        (lesson_content.get('arabic_highlight')
+         or lesson_content.get('short_form_highlight') or '').split()
+    ) or f"نصيحة سريعة: {lesson['title']}"
+    short_suffix = " #مقاطع_قصيرة"
+    short_title = f"{highlight[:100 - len(short_suffix)].rstrip()}{short_suffix}"
 
-    long_video_id = lesson.get('youtube_id')
-    if long_video_id:
-        print(f"ℹ️ Long video already uploaded: {long_video_id}. Skipping duplicate upload.")
+    def record(field, value):
+        return mark_published(lesson, field, value, save_state=save_state)
+
+    if lesson.get('youtube_id'):
+        print(f"ℹ️ Long YouTube already published: {lesson['youtube_id']}")
     else:
-        long_video_id = upload_to_youtube(
-            long_video_path,
-            arabic_title,
-            long_desc,
-            arabic_tags,
-            long_thumb_path
-        )
-        if long_video_id:
-            lesson['youtube_id'] = long_video_id
+        record('youtube_id', upload_to_youtube(
+            long_video_path, arabic_title, long_desc, arabic_tags, long_thumb_path
+        ) or _raise_missing_id("YouTube long video"))
+    long_video_id = lesson['youtube_id']
 
-    if long_video_id:
-        facebook_long_id = upload_facebook_or_raise(
-            long_video_path,
-            arabic_title,
-            long_desc,
-        )
-        if facebook_long_id:
-            lesson["facebook_id"] = facebook_long_id
+    if REQUIRE_FACEBOOK_UPLOAD:
+        if lesson.get('facebook_id'):
+            print(f"ℹ️ Long Facebook already published: {lesson['facebook_id']}")
+        else:
+            record('facebook_id', upload_facebook_or_raise(
+                long_video_path, arabic_title, long_desc
+            ))
+
+    short_desc = (
+        f"{lesson_content.get('arabic_highlight', highlight)}\n\n"
+        f"شاهد الفيديو الكامل: https://www.youtube.com/watch?v={long_video_id}\n\n"
+        f"{hashtags}"
+    )
+    if lesson.get('youtube_short_id'):
+        print(f"ℹ️ YouTube Short already published: {lesson['youtube_short_id']}")
+    else:
         print("⏳ Waiting 30 seconds before uploading the short...")
         time.sleep(30)
-        highlight = (lesson_content.get('arabic_highlight') or lesson_content.get('short_form_highlight') or '').strip()
-        if not highlight:
-            highlight = f"نصيحة سريعة: {lesson['title']}"
-        highlight = " ".join(highlight.split())
-        short_suffix = " #مقاطع_قصيرة"
-        short_title = f"{highlight[:100 - len(short_suffix)].rstrip()}{short_suffix}"
-        short_desc = (f"{lesson_content.get('arabic_highlight', highlight)}\n\n"
-                      f"شاهد الفيديو الكامل: https://www.youtube.com/watch?v={long_video_id}\n\n"
-                      f"{hashtags}")
-        short_yt_title = f"{arabic_title[:90]} #Shorts"
-        short_video_id = upload_to_youtube(
-            short_video_path,
-            short_yt_title,
-            short_desc,
-            arabic_tags,
-            short_thumb_path,
-        )
-        if not short_video_id:
-            raise RuntimeError("YouTube did not return an ID for the short video.")
-        lesson["youtube_short_id"] = short_video_id
-        facebook_short_id = upload_facebook_or_raise(
-            short_video_path,
-            short_title.strip(),
-            short_desc,
-        )
-        if facebook_short_id:
-            lesson["facebook_short_id"] = facebook_short_id
+        record('youtube_short_id', upload_to_youtube(
+            short_video_path, f"{arabic_title[:90]} #Shorts",
+            short_desc, arabic_tags, short_thumb_path,
+        ) or _raise_missing_id("YouTube Short"))
 
-        instagram_caption = f"{short_title}\n\n{hashtags}"
-        instagram_id = upload_to_instagram(short_video_path, instagram_caption)
-        if instagram_id:
-            lesson["instagram_id"] = instagram_id
+    if REQUIRE_FACEBOOK_UPLOAD:
+        if lesson.get('facebook_short_id'):
+            print(f"ℹ️ Facebook Short already published: {lesson['facebook_short_id']}")
+        else:
+            record('facebook_short_id', upload_facebook_or_raise(
+                short_video_path, short_title.strip(), short_desc
+            ))
 
-        return long_video_id
-    return None
+    if lesson.get('instagram_id'):
+        print(f"ℹ️ Instagram already published: {lesson['instagram_id']}")
+    else:
+        try:
+            instagram_id = upload_to_instagram(
+                short_video_path, f"{short_title}\n\n{hashtags}"
+            )
+            if instagram_id:
+                record('instagram_id', instagram_id)
+            else:
+                print("ℹ️ Instagram skipped (not configured); lesson can still complete.")
+        except Exception as error:
+            # Instagram is optional: log loudly, do not fail the lesson,
+            # and leave instagram_id empty so a later run retries it.
+            print(f"⚠️ Instagram upload failed (optional): {redact_secrets(error)}")
+
+    if not is_lesson_complete(lesson, require_facebook=REQUIRE_FACEBOOK_UPLOAD):
+        missing = pending_publish_fields(lesson, required_only=True)
+        raise RuntimeError(
+            f"Lesson is not complete; missing required uploads: {missing}"
+        )
+    return long_video_id
+
+
+def _raise_missing_id(platform):
+    raise RuntimeError(f"{platform} upload returned no ID.")
 
 
 def main():
@@ -313,18 +394,20 @@ def main():
 
         for lesson_index, lesson in pending[:LESSONS_PER_RUN]:
             try:
-                video_id = produce_lesson_videos(lesson)
-                if video_id:
-                    for original_lesson in plan['lessons']:
-                        if original_lesson['title'].strip().lower() == lesson['title'].strip().lower():
-                            original_lesson['status'] = 'complete'
-                            original_lesson['youtube_id'] = video_id
-                            print(f"✅ Completed lesson: {lesson['title']}")
-                            break
-                    else:
-                        print(f"⚠️ Could not find lesson in plan to mark as complete: {lesson['title']}")
+                video_id = produce_lesson_videos(
+                    lesson, save_state=lambda: update_content_plan(plan)
+                )
+                if video_id and is_lesson_complete(
+                    lesson, require_facebook=REQUIRE_FACEBOOK_UPLOAD
+                ):
+                    lesson['status'] = 'complete'
+                    print(f"✅ Completed lesson: {lesson['title']}")
                 else:
-                    print(f"⚠️ Upload failed: {lesson['title']}")
+                    run_failed = True
+                    print(
+                        f"❌ Lesson incomplete, missing: "
+                        f"{pending_publish_fields(lesson, required_only=True)}"
+                    )
             except Exception as e:
                 run_failed = True
                 print(f"❌ Failed producing lesson: {lesson['title']}")

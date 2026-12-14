@@ -20,6 +20,7 @@ from moviepy.config import change_settings
 from moviepy.editor import (
     AudioFileClip,
     CompositeAudioClip,
+    CompositeVideoClip,
     ImageClip,
     VideoFileClip,
     concatenate_videoclips,
@@ -28,6 +29,14 @@ from moviepy.editor import (
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pydub import AudioSegment
 
+from src.cinematic import (
+    build_ass_captions,
+    cover_crop,
+    finalize_video,
+    lesson_content_prompt,
+    resolve_music_path,
+    validate_lesson_content,
+)
 from src.config import PROJECT_ROOT, REQUIRE_REAL_VIDEO
 
 ASSETS_PATH = PROJECT_ROOT / "assets"
@@ -186,38 +195,18 @@ def generate_curriculum(previous_titles=None):
 
 
 def _validate_generated_content(content):
-    slides = content.get("long_form_slides") if isinstance(content, dict) else None
-    if not isinstance(slides, list) or not slides:
-        raise ValueError("Gemini returned no long-form slides.")
-    if any(
-        not isinstance(slide, dict)
-        or not str(slide.get("title", "")).strip()
-        or not str(slide.get("content", "")).strip()
-        for slide in slides
-    ):
-        raise ValueError("Gemini returned an invalid slide.")
-    if not str(content.get("short_form_highlight", "")).strip():
-        raise ValueError("Gemini returned no short-form highlight.")
-    return content
+    """Strict structural validation (7-9 sections, 600-700 words target)."""
+    return validate_lesson_content(content)
 
 
 def generate_lesson_content(lesson_title):
-    prompt = f"""اكتب حلقة عربية كاملة وجذابة عن: {lesson_title!r}.
-استخدم أسلوب سرد قصصي يشد المشاهد ويبقيه حتى النهاية.
-أعد JSON صحيحًا فقط يحتوي على:
-- long_form_slides: من 7 إلى 8 كائنات، لكل منها title وcontent بالعربية، وsearch_query (كلمة أو كلمتان بالإنجليزية للبحث عن فيديو خلفية)
-- short_form_highlight: ملخص عربي جذاب من جملة أو جملتين
-- hashtags: من 5 إلى 7 وسوم عربية مفصولة بمسافات
-- arabic_title: عنوان يوتيوب عربي جذاب ومحسّن لمحركات البحث بحد أقصى 90 حرفًا
-- arabic_description: وصف عربي من 3 إلى 4 جمل محسّن لمحركات البحث
-- arabic_tags: من 8 إلى 10 كلمات مفتاحية عربية مفصولة بفواصل
-- arabic_highlight: ملخص عربي جذاب من جملة أو جملتين للفيديو القصير
-لا تكتب أي شيء خارج JSON."""
-    return _validate_generated_content(_generate_json(prompt))
+    return _validate_generated_content(
+        _generate_json(lesson_content_prompt(lesson_title))
+    )
 
 
 def generate_story_content(story_title):
-    prompt = f"اكتب قصة عربية تعليمية خيالية ومؤثرة بعنوان {story_title!r} لقناة مطوري الذكاء الاصطناعي. اجعل القصة مناسبة للعائلة، وبها بداية ومشكلة ومحاولات وفشل وتعلم وحل ونهاية ملهمة. اشرح من خلال الأحداث كيف يتعلم الإنسان أو الروبوت من الأخطاء، من دون ادعاء أن الأحداث حقيقية. أعد JSON صحيحًا فقط يحتوي على long_form_slides (من 7 إلى 8 كائنات، لكل منها title وcontent بالعربية، وكل شريحة مشهد متتابع قابل للسرد الصوتي)، وshort_form_highlight (ملخص عربي جذاب من جملة أو جملتين يصلح لفيديو قصير)، وhashtags (من 5 إلى 7 وسوم عربية مفصولة بمسافات). لا تكتب أي شرح خارج JSON، ولا تستخدم الإنجليزية إلا داخل المصطلحات التقنية التي يصعب ترجمتها."
+    prompt = f"اكتب قصة عربية تعليمية خيالية ومؤثرة بعنوان {story_title!r} لقناة مطوري الذكاء الاصطناعي. اجعل القصة مناسبة للعائلة، وبها بداية ومشكلة ومحاولات وفشل وتعلم وحل ونهاية ملهمة. اشرح من خلال الأحداث كيف يتعلم الإنسان أو الروبوت من الأخطاء، من دون ادعاء أن الأحداث حقيقية. أعد JSON صحيحًا فقط يحتوي على long_form_slides (من 7 إلى 9 أقسام، مجموع كلمات content فيها بين 600 و700 كلمة، لكل منها title وcontent بالعربية وimage_prompt بالإنجليزية يصف مشهد القسم بصريًا من 15 إلى 40 كلمة دون نص داخل الصورة، وsearch_query بالإنجليزية، وكل قسم مشهد متتابع قابل للسرد الصوتي)، وshort_form_highlight (ملخص عربي جذاب من جملة أو جملتين يصلح لفيديو قصير)، وhashtags (من 5 إلى 7 وسوم عربية مفصولة بمسافات). لا تكتب أي شرح خارج JSON، ولا تستخدم الإنجليزية إلا داخل المصطلحات التقنية التي يصعب ترجمتها."
     return _validate_generated_content(_generate_json(prompt))
 
 
@@ -482,127 +471,197 @@ def _save_thumbnail(image, path):
     raise ValueError(f"Could not compress thumbnail below {YOUTUBE_MAX_THUMBNAIL_BYTES} bytes: {path}")
 
 
-def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title=None, slide_number=0, total_slides=0):
+def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title=None,
+                     slide_number=0, total_slides=0, background_path=None,
+                     output_name=None):
+    """Render a slide or a thumbnail.
+
+    Thumbnails use a generated-scene background when provided and always
+    carry a large Arabic title; the file name is unique per lesson/run so
+    repair scripts can never upload another lesson's thumbnail.
+    """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     is_thumbnail = thumbnail_title is not None
     width, height = (1920, 1080) if video_type == "long" else (1080, 1920)
     title = thumbnail_title if is_thumbnail else (slide_content or {}).get("title", "")
-    background = get_pexels_image(title, video_type) or _fallback_background(width, height, title)
+    background = None
+    if background_path and Path(background_path).is_file():
+        try:
+            background = Image.open(background_path).convert("RGBA")
+        except OSError as error:
+            print(f"Warning: generated scene background unreadable: {error}")
+    if background is None:
+        background = get_pexels_image(title, video_type) or _fallback_background(width, height, title)
+    background = cover_crop(background, width, height)
     if is_thumbnail:
-        image = background.resize((width, height)).convert("RGB")
-    else:
-        image = Image.alpha_composite(background.resize((width, height)).filter(ImageFilter.GaussianBlur(4)), Image.new("RGBA", (width, height), (0, 0, 0, 145))).convert("RGB")
-    draw = ImageDraw.Draw(image)
-    title_font, content_font, footer_font = _font(80 if video_type == "long" else 90), _font(45 if video_type == "long" else 55), _font(25 if video_type == "long" else 35)
-    header_height = int(height * 0.2)
-    if not is_thumbnail:
-        draw.rectangle((0, 0, width, header_height), fill=(25, 40, 65))
-    if not is_thumbnail:
-        title_lines = _wrap(draw, title, title_font, width * 0.86)
-        y = (header_height - len(title_lines) * 90) / 2
-        for line in title_lines:
+        image = background.convert("RGB")
+        # Darken the lower half so the Arabic title stays readable.
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        overlay_draw = ImageDraw.Draw(overlay)
+        for y in range(height // 3, height):
+            alpha = int(200 * (y - height // 3) / max(1, height - height // 3))
+            overlay_draw.line((0, y, width, y), fill=(0, 0, 0, alpha))
+        image = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
+        draw = ImageDraw.Draw(image)
+        title_font = _font(118 if video_type == "long" else 104)
+        lines = _wrap(draw, title, title_font, width * 0.88)[:3]
+        line_height = 140 if video_type == "long" else 126
+        y = height - 90 - line_height * len(lines)
+        draw.rectangle((int(width * 0.06), y - 34, int(width * 0.06) + 180, y - 22),
+                       fill=(232, 184, 75))
+        for line in lines:
             box = draw.textbbox((0, 0), line, font=title_font)
-            draw.text(((width - box[2] + box[0]) / 2, y), line, font=title_font, fill="white")
-            y += 90
-    if not is_thumbnail:
-        y = header_height + 100
-        for line in _wrap(draw, (slide_content or {}).get("content", ""), content_font, width * 0.84):
-            box = draw.textbbox((0, 0), line, font=content_font)
-            draw.text(((width - box[2] + box[0]) / 2, y), line, font=content_font, fill=(230, 230, 230))
-            y += 60
-        footer_height = int(height * 0.06)
-        draw.rectangle((0, height - footer_height, width, height), fill=(25, 40, 65))
-        footer_text = _rtl(f"SARD")
-        draw.text((40, height - footer_height + 12), footer_text, font=footer_font, fill=(180, 180, 180))
-        if total_slides:
-            marker = _rtl(f"الشريحة {slide_number} من {total_slides}")
-            box = draw.textbbox((0, 0), marker, font=footer_font)
-            draw.text((width - box[2] - 40, height - footer_height + 12), marker, font=footer_font, fill=(180, 180, 180))
-    if is_thumbnail:
-        path = _save_thumbnail(image, output_dir / f"thumbnail_{video_type}.jpg")
-    else:
-        path = output_dir / f"slide_{slide_number:02d}.png"
-        image.save(path)
+            draw.text(
+                ((width - box[2] + box[0]) / 2, y), line, font=title_font,
+                fill="white", stroke_width=3, stroke_fill=(0, 0, 0),
+            )
+            y += line_height
+        suffix = f"_{output_name}" if output_name else f"_{int(time.time())}"
+        return str(_save_thumbnail(image, output_dir / f"thumbnail_{video_type}{suffix}.jpg"))
+
+    image = Image.alpha_composite(
+        background.filter(ImageFilter.GaussianBlur(4)),
+        Image.new("RGBA", (width, height), (0, 0, 0, 145)),
+    ).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    title_font = _font(80 if video_type == "long" else 90)
+    content_font = _font(45 if video_type == "long" else 55)
+    footer_font = _font(25 if video_type == "long" else 35)
+    header_height = int(height * 0.2)
+    draw.rectangle((0, 0, width, header_height), fill=(25, 40, 65))
+    title_lines = _wrap(draw, title, title_font, width * 0.86)
+    y = (header_height - len(title_lines) * 90) / 2
+    for line in title_lines:
+        box = draw.textbbox((0, 0), line, font=title_font)
+        draw.text(((width - box[2] + box[0]) / 2, y), line, font=title_font, fill="white")
+        y += 90
+    y = header_height + 100
+    for line in _wrap(draw, (slide_content or {}).get("content", ""), content_font, width * 0.84):
+        box = draw.textbbox((0, 0), line, font=content_font)
+        draw.text(((width - box[2] + box[0]) / 2, y), line, font=content_font, fill=(230, 230, 230))
+        y += 60
+    footer_height = int(height * 0.06)
+    draw.rectangle((0, height - footer_height, width, height), fill=(25, 40, 65))
+    draw.text((40, height - footer_height + 12), _rtl("SARD"), font=footer_font, fill=(180, 180, 180))
+    if total_slides:
+        marker = _rtl(f"الشريحة {slide_number} من {total_slides}")
+        box = draw.textbbox((0, 0), marker, font=footer_font)
+        draw.text((width - box[2] - 40, height - footer_height + 12), marker,
+                  font=footer_font, fill=(180, 180, 180))
+    path = output_dir / f"slide_{slide_number:02d}.png"
+    image.save(path)
     return str(path)
 
 
-def create_video(slide_paths, audio_paths, output_path, video_type):
-    """Combine real source clips (or explicit image fallbacks) with narration."""
+def _cover_clip(clip, width, height):
+    """Scale a MoviePy clip to cover the frame, then centre-crop (no stretch)."""
+    scale = max(width / clip.w, height / clip.h)
+    resized = clip.resize(newsize=(round(clip.w * scale), round(clip.h * scale)))
+    return resized.crop(x_center=resized.w / 2, y_center=resized.h / 2,
+                        width=width, height=height)
+
+
+def create_video(slide_paths, audio_paths, output_path, video_type,
+                 captions=None, allow_images=False, background_music=True):
+    """Combine generated scenes (or stock clips) with narration.
+
+    Images get a slow alternating zoom/pan, every clip is cover-cropped
+    without aspect distortion, and a final ffmpeg pass burns large Arabic
+    captions and ducks dramatic music under the voice.
+    """
     if not slide_paths or len(slide_paths) != len(audio_paths):
         raise ValueError("Every slide must have exactly one audio clip.")
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    clips = []
-    sources = []
-    audio_clips = []
+    clips, sources, audio_clips, temp_images = [], [], [], []
     video = None
-    music = None
+    durations = []
     try:
         width, height = (1920, 1080) if video_type == "long" else (1080, 1920)
         for index, (slide_path, audio_path) in enumerate(zip(slide_paths, audio_paths)):
-            slide_path = Path(slide_path)
-            audio_path = Path(audio_path)
+            slide_path, audio_path = Path(slide_path), Path(audio_path)
             if not slide_path.is_file():
                 raise FileNotFoundError(f"Slide media not found: {slide_path}")
             if not audio_path.is_file():
                 raise FileNotFoundError(f"Narration audio not found: {audio_path}")
-
             audio = AudioFileClip(str(audio_path))
             audio_clips.append(audio)
             duration = audio.duration + 0.5
             if duration <= 0:
                 raise ValueError(f"Narration audio is empty: {audio_path}")
+            durations.append(duration)
 
-            is_video_file = slide_path.suffix.lower() in {".mp4", ".mov", ".webm", ".m4v"}
-            if is_video_file:
+            if slide_path.suffix.lower() in {".mp4", ".mov", ".webm", ".m4v"}:
                 if not _is_valid_video(slide_path):
                     raise ValueError(f"Downloaded media is not a valid video: {slide_path}")
                 source = VideoFileClip(str(slide_path)).without_audio()
                 sources.append(source)
-                if source.duration < duration:
-                    animated_slide = source.fx(vfx.loop, duration=duration)
-                else:
-                    animated_slide = source.subclip(0, duration)
-                animated_slide = animated_slide.resize((width, height)).set_duration(duration).set_audio(audio)
+                clip = source.fx(vfx.loop, duration=duration) if source.duration < duration \
+                    else source.subclip(0, duration)
+                animated = _cover_clip(clip, width, height)
             else:
-                if REQUIRE_REAL_VIDEO:
-                    raise ValueError(f"Image fallback is disabled for real-video mode: {slide_path}")
+                if REQUIRE_REAL_VIDEO and not allow_images:
+                    raise ValueError(
+                        f"Image fallback is disabled for real-video mode: {slide_path}"
+                    )
+                with Image.open(slide_path) as scene:
+                    framed = cover_crop(scene.convert("RGB"), width, height)
+                framed_path = output_path.parent / f".framed_{output_path.stem}_{index}.png"
+                framed.save(framed_path)
+                temp_images.append(framed_path)
                 direction = 1 if index % 2 == 0 else -1
-                animated_slide = (
-                    ImageClip(str(slide_path))
+                zoom = 0.08 if index % 3 else 0.05
+                base = (
+                    ImageClip(str(framed_path))
                     .set_duration(duration)
-                    .resize(lambda time: 1.0 + 0.06 * time / duration)
-                    .set_position(lambda time: (direction * 12 * time / duration, 0))
-                    .set_audio(audio)
-                    .fadein(0.3)
-                    .fadeout(0.3)
+                    .resize(lambda t, d=duration, z=zoom: 1.0 + z * t / d)
                 )
-            clips.append(animated_slide)
+                animated = CompositeVideoClip(
+                    [base.set_position(
+                        lambda t, d=duration, s=direction: (s * 18 * t / d - 9, "center")
+                    )],
+                    size=(width, height),
+                ).set_duration(duration)
+            clips.append(
+                animated.set_duration(duration).set_audio(audio)
+                .fadein(0.4).fadeout(0.4)
+            )
 
         video = concatenate_videoclips(clips, method="compose")
-        if BACKGROUND_MUSIC_PATH.is_file() and video.audio is not None:
-            music = AudioFileClip(str(BACKGROUND_MUSIC_PATH)).volumex(0.15)
-            music = music.fx(vfx.loop, duration=video.duration) if music.duration < video.duration else music.subclip(0, video.duration)
-            video = video.set_audio(CompositeAudioClip([video.audio.volumex(1.2), music]))
+        raw_path = output_path.with_name(f".{output_path.stem}.raw.mp4")
         video.write_videofile(
-            str(output_path),
-            fps=24,
-            codec="libx264",
-            audio_codec="aac",
-            audio_bitrate="192k",
-            preset="medium",
-            threads=4,
+            str(raw_path), fps=24, codec="libx264", audio_codec="aac",
+            audio_bitrate="192k", preset="medium", threads=4,
         )
+        ass_path = None
+        if captions:
+            ass_path = output_path.with_suffix(".ass")
+            sections = list(zip(captions, durations))
+            ass_path.write_text(
+                build_ass_captions(sections, width=width, height=height),
+                encoding="utf-8",
+            )
+        music_path = None
+        if background_music:
+            music_path, synthesized = resolve_music_path(
+                PROJECT_ROOT, sum(durations), output_path.parent
+            )
+            print(f"🎼 Dramatic music: {music_path} (synthesized={synthesized})")
+        try:
+            finalize_video(raw_path, output_path, ass_path=ass_path,
+                           music_path=music_path)
+        finally:
+            raw_path.unlink(missing_ok=True)
     finally:
         if video is not None:
             video.close()
-        if music is not None:
-            music.close()
         for clip in clips:
             clip.close()
         for source in sources:
             source.close()
         for audio in audio_clips:
             audio.close()
+        for temp_image in temp_images:
+            temp_image.unlink(missing_ok=True)

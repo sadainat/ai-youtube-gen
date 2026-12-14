@@ -14,6 +14,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from PIL import Image
 
+from src.cinematic import redact_secrets
 from src.config import PROJECT_ROOT
 
 def _get_client_secrets_file():
@@ -62,7 +63,7 @@ def _raise_for_api_error(response, service_name):
     try:
         response.raise_for_status()
     except requests.HTTPError as error:
-        detail = response.text.strip().replace("\\n", " ")[:500]
+        detail = redact_secrets(response.text.strip().replace("\\n", " ")[:500])
         message = f"{service_name} returned HTTP {response.status_code}"
         if detail:
             message += f": {detail}"
@@ -113,10 +114,22 @@ def _delete_vercel_blob(url):
         pass
 
 
+def _meta_headers(access_token):
+    """Send Meta tokens in the Authorization header, never in the URL."""
+    return {"Authorization": f"Bearer {access_token}"}
+
+
 def upload_to_instagram(video_path, caption):
-    """Upload a video to Instagram as a Reel via Vercel Blob + Graph API."""
+    """Upload a video to Instagram as a Reel via Vercel Blob + Graph API.
+
+    Raises on failure; the caller decides whether Instagram is required.
+    Returns None only when credentials are not configured at all.
+    """
     account_id = os.getenv("INSTAGRAM_ACCOUNT_ID", "").strip()
-    access_token = os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN", "").strip()
+    access_token = (
+        os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip()
+        or os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN", "").strip()
+    )
     if not account_id or not access_token:
         print("ℹ️ Instagram upload skipped: credentials are not configured.")
         return None
@@ -126,23 +139,20 @@ def upload_to_instagram(video_path, caption):
         raise FileNotFoundError(f"Instagram upload video not found: {video_path}")
 
     base_url = f"https://graph.facebook.com/{META_GRAPH_VERSION}"
+    headers = _meta_headers(access_token)
     blob_url = None
     print(f"⬆️ Uploading '{video_path}' to Instagram...")
     try:
-        # Step 1: Upload to Vercel Blob for public URL
         blob_url = _upload_to_vercel_blob(video_path)
         if not blob_url:
-            print("❌ Instagram upload failed: could not get public video URL.")
-            return None
-
-        # Step 2: Create Instagram media container
+            raise RuntimeError("Instagram upload failed: could not get public video URL.")
         container_response = requests.post(
             f"{base_url}/{account_id}/media",
+            headers=headers,
             data={
                 "media_type": "REELS",
                 "video_url": blob_url,
                 "caption": caption,
-                "access_token": access_token,
             },
             timeout=60,
         )
@@ -151,34 +161,41 @@ def upload_to_instagram(video_path, caption):
         if not container_id:
             raise RuntimeError("Instagram returned no container ID.")
 
-        # Step 3: Wait for video processing
         import time
-        for _ in range(12):
+        finished = False
+        for _ in range(18):
             time.sleep(10)
             status_response = requests.get(
                 f"{base_url}/{container_id}",
-                params={"fields": "status_code", "access_token": access_token},
+                headers=headers,
+                params={"fields": "status_code"},
                 timeout=30,
             )
             status = status_response.json().get("status_code", "")
             if status == "FINISHED":
+                finished = True
                 break
             if status == "ERROR":
                 raise RuntimeError("Instagram video processing failed.")
+        if not finished:
+            raise RuntimeError("Instagram video processing did not finish in time.")
 
-        # Step 4: Publish the container
         publish_response = requests.post(
             f"{base_url}/{account_id}/media_publish",
-            data={"creation_id": container_id, "access_token": access_token},
+            headers=headers,
+            data={"creation_id": container_id},
             timeout=60,
         )
         _raise_for_api_error(publish_response, "Instagram publish")
         media_id = publish_response.json().get("id")
+        if not media_id:
+            raise RuntimeError("Instagram publish returned no media ID.")
         print(f"✅ Instagram Reel uploaded successfully! Media ID: {media_id}")
         return media_id
     except Exception as error:
-        print(f"❌ ERROR: Failed to upload to Instagram: {error}")
-        return None
+        raise RuntimeError(
+            "Instagram upload failed: " + redact_secrets(error, [access_token])
+        ) from error
     finally:
         _delete_vercel_blob(blob_url)
 
@@ -369,12 +386,18 @@ def upload_to_youtube(video_path, title, description, tags, thumbnail_path=None)
 
 
 def upload_to_facebook(video_path, title, description):
-    """Upload a video to a Facebook Page using the resumable Page API."""
+    """Upload a video to a Facebook Page using the resumable Page API.
+
+    The Page token travels in the Authorization header only, and failures
+    raise (with the token redacted) instead of silently returning None.
+    """
     page_id = os.getenv("FACEBOOK_PAGE_ID", "").strip()
     access_token = os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN", "").strip()
     if not page_id or not access_token:
-        print("ℹ️ Facebook upload skipped: page credentials are not configured.")
-        return None
+        raise RuntimeError(
+            "Facebook upload is not configured: FACEBOOK_PAGE_ID and "
+            "FACEBOOK_PAGE_ACCESS_TOKEN are required."
+        )
 
     video_path = Path(video_path)
     if not video_path.is_file():
@@ -384,15 +407,13 @@ def upload_to_facebook(video_path, title, description):
         raise ValueError(f"Facebook upload video is empty: {video_path}")
 
     endpoint = f"{META_GRAPH_HOST}/{META_GRAPH_VERSION}/{page_id}/videos"
+    headers = _meta_headers(access_token)
     print(f"⬆️ Uploading '{video_path}' to Facebook Page...")
     try:
         start_response = requests.post(
             endpoint,
-            params={
-                "access_token": access_token,
-                "upload_phase": "start",
-                "file_size": file_size,
-            },
+            headers=headers,
+            data={"upload_phase": "start", "file_size": file_size},
             timeout=60,
         )
         _raise_for_api_error(start_response, "Facebook start upload")
@@ -410,11 +431,10 @@ def upload_to_facebook(video_path, title, description):
                 chunk = video_file.read(end_offset - start_offset)
                 if not chunk:
                     raise RuntimeError("Facebook returned an empty upload chunk.")
-
                 transfer_response = requests.post(
                     endpoint,
-                    params={
-                        "access_token": access_token,
+                    headers=headers,
+                    data={
                         "upload_phase": "transfer",
                         "upload_session_id": upload_session_id,
                         "start_offset": start_offset,
@@ -433,8 +453,7 @@ def upload_to_facebook(video_path, title, description):
                 start_offset = next_start
                 end_offset = file_size if next_end <= start_offset else next_end
 
-        finish_params = {
-            "access_token": access_token,
+        finish_data = {
             "upload_phase": "finish",
             "upload_session_id": upload_session_id,
             "title": title,
@@ -442,15 +461,23 @@ def upload_to_facebook(video_path, title, description):
             "published": "true",
         }
         if video_id:
-            finish_params["video_id"] = video_id
-        finish_response = requests.post(endpoint, params=finish_params, timeout=180)
+            finish_data["video_id"] = video_id
+        finish_response = requests.post(
+            endpoint, headers=headers, data=finish_data, timeout=180
+        )
         _raise_for_api_error(finish_response, "Facebook finish upload")
         result = finish_response.json()
         if result.get("success") is False:
-            raise RuntimeError(f"Facebook rejected the video: {finish_response.text[:300]}")
-        print(f"✅ Facebook video uploaded successfully! Video ID: {video_id or result.get('id')}")
-        return video_id or result.get("id")
-    except requests.RequestException as error:
-        print(f"❌ ERROR: Failed to upload to Facebook Page: {error}")
-        return None
-
+            raise RuntimeError(
+                "Facebook rejected the video: "
+                + redact_secrets(finish_response.text[:300], [access_token])
+            )
+        final_id = video_id or result.get("id")
+        if not final_id:
+            raise RuntimeError("Facebook finish upload returned no video ID.")
+        print(f"✅ Facebook video uploaded successfully! Video ID: {final_id}")
+        return final_id
+    except Exception as error:
+        raise RuntimeError(
+            "Facebook upload failed: " + redact_secrets(error, [access_token])
+        ) from error

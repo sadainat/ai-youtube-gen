@@ -1,18 +1,19 @@
 # Gemini YouTube Automation
 
-The project includes a GitHub Actions workflow that runs daily at 7:00 AM UTC. It:
-- Generates lesson scripts using Gemini.
-- Produces long-form and short YouTube videos.
-- Uploads them automatically with appropriate thumbnails and metadata.
+The project includes a GitHub Actions workflow that runs daily at 06:00 UTC. It:
+- Generates a 600-700 word Arabic lesson script (7-9 sections) using Gemini, targeting a 4-5 minute video.
+- Generates a cinematic scene image per section with a Gemini image model in one fixed visual style, animates it with a slow camera move, and falls back to Pexels stock footage (logged) if image generation fails.
+- Burns large Arabic captions into the video and mixes low dramatic music under the narration (synthesized locally unless `assets/music/drama.mp3` or `MUSIC_PATH` provides a track).
+- Produces long-form and short videos and uploads them to YouTube, Facebook and Instagram, deduplicating every platform id and saving `content_plan.json` atomically after each upload.
 
 ## Project Structure
 ```text
 gemini-youtube-automation/
 ├── .github/
 │   └── workflows/
-│       └── main.yml         # GitHub Actions workflow configuration
+│       └── generate-and-publish.yml  # Daily publishing workflow
 ├── src/                     # Source directory for Python modules
-│   ├── init.py          # Initializes the 'src' package
+│   ├── cinematic.py     # Generated scenes, captions, music, publish state
 │   ├── generator.py         # Code for generating content and video
 │   └── uploader.py          # Code for uploading to YouTube
 ├── .gitignore               # Files and directories to ignore in version control
@@ -125,3 +126,34 @@ python repair_story_upload.py --run-id story_YYYYMMDD_HHMMSS_layan_robot
 ```
 
 The repair command reads recorded IDs, uploads only missing destinations, and updates the story manifest after each successful upload. It does not modify `content_plan.json`.
+
+
+## Cinematic generated scenes
+
+By default (`GENERATED_SCENES=true`) each lesson section gets its own
+generated scene image (`GEMINI_IMAGE_MODEL`, default
+`gemini-nano-banana-2.1`) using the same `GOOGLE_API_KEY`. Image
+generation is a paid-tier Gemini capability: **the API key's project
+needs billing enabled**, and one lesson costs roughly 9-11 generated
+images (7-9 sections plus intro/outro; the Short reuses a scene).
+Images are cached under `output/scene_cache/` by prompt hash.
+
+If image generation fails (for example no billing), the run logs the
+failure and falls back to Pexels stock footage so publishing continues.
+Set `REQUIRE_GENERATED_SCENES=true` to make generated scenes mandatory
+instead. `REQUIRE_REAL_VIDEO=true` now only applies when generated
+scenes are disabled.
+
+Captions are burned in at `CAPTION_FONT_SIZE` (default 64). Dramatic
+music comes from `MUSIC_PATH` or `assets/music/drama.mp3` when present,
+otherwise an original synthesized bed is rendered locally; it is ducked
+under the narration at `MUSIC_VOLUME` (default 0.12). Thumbnails use a
+generated scene with a large Arabic title and a per-lesson file name.
+
+Publish reliability: every platform id (`youtube_id`,
+`youtube_short_id`, `facebook_id`, `facebook_short_id`, `instagram_id`)
+is checked before uploading and saved to `content_plan.json`
+atomically and immediately after each successful upload. The workflow
+saves the plan even when a run fails (`if: always()`), a required
+platform failure exits non-zero and leaves the lesson incomplete, and
+Meta tokens are sent in the `Authorization` header, never in URLs.
