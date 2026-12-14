@@ -84,9 +84,11 @@ def validate_runtime():
         missing.append("FACEBOOK_PAGE_ID وFACEBOOK_PAGE_ACCESS_TOKEN")
     if missing:
         raise RuntimeError("متطلبات التشغيل غير مكتملة: " + ", ".join(missing))
-def upload_facebook_or_raise(video_path, title, description):
+def upload_facebook_or_raise(video_path, title, description, thumbnail_path=None):
     """Publish to Facebook; a required failure must fail the run loudly."""
-    facebook_id = upload_to_facebook(video_path, title, description)
+    facebook_id = upload_to_facebook(
+        video_path, title, description, thumbnail_path=thumbnail_path
+    )
     if not facebook_id:
         raise RuntimeError("Facebook upload returned no video ID.")
     return facebook_id
@@ -415,7 +417,8 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
             print(f"ℹ️ Long Facebook already published: {lesson['facebook_id']}")
         else:
             record('facebook_id', upload_facebook_or_raise(
-                long_video_path, arabic_title, long_desc
+                long_video_path, arabic_title, long_desc,
+                thumbnail_path=long_thumb_path,
             ))
 
     short_desc = (
@@ -438,7 +441,8 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
             print(f"ℹ️ Facebook Short already published: {lesson['facebook_short_id']}")
         else:
             record('facebook_short_id', upload_facebook_or_raise(
-                short_video_path, short_title.strip(), short_desc
+                short_video_path, short_title.strip(), short_desc,
+                thumbnail_path=short_thumb_path,
             ))
 
     if lesson.get('instagram_id'):
@@ -446,7 +450,8 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
     else:
         try:
             instagram_id = upload_to_instagram(
-                short_video_path, f"{short_title}\n\n{hashtags}"
+                short_video_path, f"{short_title}\n\n{hashtags}",
+                thumbnail_path=short_thumb_path,
             )
             if instagram_id:
                 record('instagram_id', instagram_id)

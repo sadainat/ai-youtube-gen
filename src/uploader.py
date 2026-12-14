@@ -84,12 +84,18 @@ def _upload_to_vercel_blob(file_path):
     if not token:
         return None
     file_path = Path(file_path)
+    content_type = {
+        ".mp4": "video/mp4",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+    }.get(file_path.suffix.lower(), "application/octet-stream")
     with open(file_path, "rb") as f:
         response = requests.put(
             f"https://blob.vercel-storage.com/{file_path.name}",
             headers={
                 "authorization": f"Bearer {token}",
-                "x-content-type": "video/mp4",
+                "x-content-type": content_type,
             },
             data=f,
             timeout=300,
@@ -119,7 +125,7 @@ def _meta_headers(access_token):
     return {"Authorization": f"Bearer {access_token}"}
 
 
-def upload_to_instagram(video_path, caption):
+def upload_to_instagram(video_path, caption, thumbnail_path=None):
     """Upload a video to Instagram as a Reel via Vercel Blob + Graph API.
 
     Raises on failure; the caller decides whether Instagram is required.
@@ -141,19 +147,36 @@ def upload_to_instagram(video_path, caption):
     base_url = f"https://graph.facebook.com/{META_GRAPH_VERSION}"
     headers = _meta_headers(access_token)
     blob_url = None
+    cover_blob_url = None
     print(f"⬆️ Uploading '{video_path}' to Instagram...")
     try:
         blob_url = _upload_to_vercel_blob(video_path)
         if not blob_url:
             raise RuntimeError("Instagram upload failed: could not get public video URL.")
+        container_data = {
+            "media_type": "REELS",
+            "video_url": blob_url,
+            "caption": caption,
+        }
+        # Custom cover so the Reel poster is the bright thumbnail, not
+        # whatever frame Instagram picks. cover_url must be a public
+        # JPEG; on any cover failure fall back to a frame 1s in.
+        thumbnail = Path(thumbnail_path) if thumbnail_path else None
+        if thumbnail and thumbnail.is_file():
+            try:
+                cover_blob_url = _upload_to_vercel_blob(thumbnail)
+            except Exception as error:
+                print(f"⚠️ Instagram cover upload failed, using frame "
+                      f"offset instead: {redact_secrets(error, [access_token])}")
+                cover_blob_url = None
+        if cover_blob_url:
+            container_data["cover_url"] = cover_blob_url
+        else:
+            container_data["thumb_offset"] = 1000
         container_response = requests.post(
             f"{base_url}/{account_id}/media",
             headers=headers,
-            data={
-                "media_type": "REELS",
-                "video_url": blob_url,
-                "caption": caption,
-            },
+            data=container_data,
             timeout=60,
         )
         _raise_for_api_error(container_response, "Instagram create container")
@@ -198,6 +221,7 @@ def upload_to_instagram(video_path, caption):
         ) from error
     finally:
         _delete_vercel_blob(blob_url)
+        _delete_vercel_blob(cover_blob_url)
 
 
 def get_authenticated_service():
@@ -385,7 +409,36 @@ def upload_to_youtube(video_path, title, description, tags, thumbnail_path=None)
         raise
 
 
-def upload_to_facebook(video_path, title, description):
+def _set_facebook_thumbnail(video_id, thumbnail_path, headers):
+    """Set a custom preferred thumbnail on an uploaded Page video.
+
+    Best-effort only: the video is already published, so a thumbnail
+    refusal must never fail the upload (that would lose the video ID
+    and risk a duplicate post on the next run).
+    """
+    thumbnail = Path(thumbnail_path) if thumbnail_path else None
+    if not thumbnail or not thumbnail.is_file():
+        return False
+    try:
+        with thumbnail.open("rb") as image_file:
+            response = requests.post(
+                f"https://graph.facebook.com/{META_GRAPH_VERSION}"
+                f"/{video_id}/thumbnails",
+                headers=headers,
+                data={"is_preferred": "true"},
+                files={"source": (thumbnail.name, image_file, "image/jpeg")},
+                timeout=120,
+            )
+        _raise_for_api_error(response, "Facebook set thumbnail")
+        print(f"🖼️ Facebook custom thumbnail set for video ID: {video_id}")
+        return True
+    except Exception as error:
+        print(f"⚠️ Facebook custom thumbnail failed (video still "
+              f"published): {redact_secrets(error)}")
+        return False
+
+
+def upload_to_facebook(video_path, title, description, thumbnail_path=None):
     """Upload a video to a Facebook Page using the resumable Page API.
 
     The Page token travels in the Authorization header only, and failures
@@ -476,6 +529,7 @@ def upload_to_facebook(video_path, title, description):
         if not final_id:
             raise RuntimeError("Facebook finish upload returned no video ID.")
         print(f"✅ Facebook video uploaded successfully! Video ID: {final_id}")
+        _set_facebook_thumbnail(final_id, thumbnail_path, headers)
         return final_id
     except Exception as error:
         raise RuntimeError(
