@@ -198,3 +198,15 @@ atomically and immediately after each successful upload. The workflow
 saves the plan even when a run fails (`if: always()`), a required
 platform failure exits non-zero and leaves the lesson incomplete, and
 Meta tokens are sent in the `Authorization` header, never in URLs.
+
+## Gulf heritage stories (قصص الخليج والتراث)
+
+The channel now publishes Gulf folk tales (حزاوي وسوالف) instead of
+lessons: ten approved stories in `content_plan.json` after the
+already-published archive, told as transmitted folklore («يُروى أن…»)
+with a moral, never as confirmed fact. One fixed Kuwaiti narrator
+(`ar-KW-FahedNeural`, rate -8%, pitch -6Hz) tells every story.
+Captions, title card and thumbnail all use the same Cairo ExtraBold
+font: the code downloads the variable font, verifies its SHA-256, and
+instantiates a static ExtraBold TTF (family literally
+"Cairo ExtraBold") so libass captions match the Pillow-rendered title.

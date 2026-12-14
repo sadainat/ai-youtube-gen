@@ -37,7 +37,7 @@ from src.generator import (
     get_pexels_video,
     create_video,
     YOUR_NAME,
-    ARABIC_VOICES,
+    NARRATOR_VOICE,
 )
 from src.uploader import (
     facebook_upload_configured,
@@ -183,20 +183,23 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
 
     if lesson_content is None:
         print("\n--- Creating Arabic Lesson Content ---")
-        lesson_content = generate_lesson_content(lesson['title'])
+        lesson_content = generate_lesson_content(
+            lesson['title'], lesson.get('hook', ''), lesson.get('story_brief', '')
+        )
     else:
         print("\n--- Using prepared Arabic Story Content ---")
     save_lesson_content(lesson, lesson_content)
 
-    selected_voice_ar = random.choice(ARABIC_VOICES)
-    print(f"🎙️ Voice: {selected_voice_ar}")
+    # Fixed Gulf narrator for every story (no random voice per video).
+    selected_voice_ar = NARRATOR_VOICE
+    print(f"🎙️ Narrator voice (fixed): {selected_voice_ar}")
 
     print("\n--- Producing Long-Form Video (Arabic) ---")
     intro_slide = {
         "title": lesson['title'], "content": "",
         "search_query": lesson['title'],
         "image_prompt": (
-            "grand cinematic establishing scene introducing the story of "
+            "grand cinematic establishing scene in an old Gulf coastal town, introducing the folk tale of "
             f"{lesson['title']}, ancient architecture and warm dawn light"
         ),
     }
@@ -205,7 +208,7 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
         "content": "اشترك في القناة واضغط زر الإعجاب!",
         "search_query": "subscribe channel",
         "image_prompt": (
-            "peaceful cinematic sunrise over an ancient city library, "
+            "peaceful cinematic sunrise over an old Gulf harbour and mud-brick houses, "
             "golden light through tall arched windows, hopeful mood"
         ),
     }
@@ -286,7 +289,7 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
     thumbnail_scene = choose_thumbnail_scene(scene_images)
     long_thumb_path = generate_visuals(
         output_dir=OUTPUT_DIR, video_type='long',
-        thumbnail_title=lesson['title'],
+        thumbnail_title=lesson.get('thumbnail_text') or lesson['title'],
         background_path=thumbnail_scene,
         output_name=unique_id,
     )
@@ -347,15 +350,18 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
     )
     short_thumb_path = generate_visuals(
         output_dir=OUTPUT_DIR, video_type='short',
-        thumbnail_title=f"نصيحة سريعة: {lesson['title']}",
+        thumbnail_title=lesson.get('thumbnail_text') or lesson['title'],
         background_path=thumbnail_scene,
         output_name=unique_id,
     )
 
-    hashtags = lesson_content.get("hashtags", "#تاريخ #قصص #أسرار")
+    hashtags = lesson_content.get("hashtags", "#قصص_خليجية #حزاوي #تراث_الخليج")
     arabic_title = lesson_content.get("arabic_title") or lesson["title"]
     arabic_desc = lesson_content.get("arabic_description") or lesson["title"]
-    arabic_tags = lesson_content.get("arabic_tags") or "تاريخ,قصص,أسرار,حقائق,عربي"
+    if "تراث" not in arabic_desc:
+        arabic_desc += ("\n\nحكاية من التراث الخليجي المتداول، تُروى "
+                        "للعبرة والمتعة، وليست واقعة مؤكدة.")
+    arabic_tags = lesson_content.get("arabic_tags") or "قصص خليجية,حزاوي,تراث الخليج,قصص الجن,حكايات شعبية"
     if dry_run:
         metadata = {
             "dry_run": True,

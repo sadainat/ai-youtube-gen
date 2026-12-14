@@ -107,21 +107,24 @@ def validate_lesson_content(content):
     return content
 
 
-def lesson_content_prompt(lesson_title: str) -> str:
-    return f"""اكتب حلقة عربية كاملة وجذابة عن: {lesson_title!r}.
-استخدم أسلوب سرد قصصي يشد المشاهد ويبقيه حتى النهاية، بلغة عربية فصيحة واضحة مناسبة للتعليق الصوتي.
-الدقة أولاً: لا تخترع أرقامًا أو تواريخ أو اقتباسات. إذا ذكرت رواية مشهورة غير مؤكدة تاريخيًا فقدمها صراحة بصيغة «تروي الروايات المشهورة أن...» ولا تقدمها كحقيقة. تجنب العناوين المضللة والمبالغات التي لا يدعمها النص.
+def lesson_content_prompt(lesson_title: str, hook: str = "", story_brief: str = "") -> str:
+    """Prompt for a Gulf heritage story episode (حزاية/سوالف تراثية)."""
+    hook_line = f"ابدأ الحكاية بهذا الخطاف أو بصياغة قريبة منه: {hook!r}\n" if hook else ""
+    brief_line = f"ملخص الحكاية المعتمد: {story_brief}\n" if story_brief else ""
+    return f"""اكتب حكاية تراثية خليجية كاملة وجذابة بعنوان: {lesson_title!r}.
+{hook_line}{brief_line}أسلوب السرد: راوٍ حكواتي يشد المشاهد من أول 10 ثوانٍ بخطاف غامض، ثم تصاعد وتشويق في المنتصف، ثم نهاية فيها عبرة إنسانية واضحة. لغة عربية فصيحة واضحة قريبة من روح الخليج، مناسبة لصوت راوٍ قصصي هادئ، مع وقفات طبيعية بين الجمل.
+قواعد التراث: تُروى الحكاية بصيغة «يُروى أن…» و«كان أهل الفريج يقولون…»، لا بوصفها حقيقة مؤكدة. لا ادعاءات غيبية، لا تعليمات سحرية أو طقوس، لا إثارة خوف رخيصة، ولا اختراع أسماء أشخاص حقيقيين أو تواريخ. إن وُجد تفسير طبيعي محتمل للظاهرة الغامضة فاذكره بذكاء دون قتل التشويق.
 أعد JSON صحيحًا فقط يحتوي على:
 - long_form_slides: من 7 إلى 9 أقسام، مجموع كلمات حقل content فيها بين 600 و700 كلمة عربية (فيديو من 4 إلى 5 دقائق)، ولكل قسم:
   - title: عنوان عربي قصير للقسم (أقل من 90 حرفًا)
-  - content: نص التعليق الصوتي العربي للقسم (من 70 إلى 95 كلمة)
-  - image_prompt: وصف مشهد بصري بالإنجليزية من 15 إلى 40 كلمة يصف بدقة ما يحدث في هذا القسم تحديدًا (المكان والشخصيات والحركة والإضاءة)، بأجواء تاريخية أصيلة وملابس وعمارة مطابقة للعصر، دون أي نص مكتوب داخل الصورة، ودون مداخن أو عناصر صناعية أو حديثة أو قبعات ساحر أو خيال
+  - content: نص الراوي العربي للقسم (من 70 إلى 95 كلمة)، يبدأ القسم الأول بالخطاف
+  - image_prompt: وصف مشهد بصري بالإنجليزية من 15 إلى 40 كلمة يصف بدقة ما يحدث في هذا القسم تحديدًا (المكان والشخصيات والحركة والإضاءة)، في خليج ما قبل النفط: بيوت طينية، فوانيس، سفن شراعية، آبار، صحراء وبحر، ملابس وعمارة مطابقة للعصر، دون أي نص مكتوب داخل الصورة، ودون عناصر حديثة أو صناعية أو كهرباء أو مركبات أو خيال
   - search_query: كلمة أو كلمتان بالإنجليزية للبحث عن فيديو خلفية احتياطي
-- short_form_highlight: نص تعليق عربي جذاب للفيديو القصير من 80 إلى 95 كلمة (نحو 35 ثانية نطقًا)، يبدأ بخطّاف قوي ويلخص القصة
-- hashtags: من 5 إلى 7 وسوم عربية مفصولة بمسافات
-- arabic_title: عنوان يوتيوب عربي جذاب ومحسّن لمحركات البحث بحد أقصى 90 حرفًا، صادق غير مضلل
-- arabic_description: وصف عربي من 3 إلى 4 جمل محسّن لمحركات البحث
-- arabic_tags: من 8 إلى 10 كلمات مفتاحية عربية مفصولة بفواصل
+- short_form_highlight: نص تعليق عربي جذاب للفيديو القصير من 80 إلى 95 كلمة (نحو 35 ثانية نطقًا)، يبدأ بخطّاف قوي ويدفع لمشاهدة الحكاية كاملة دون حرق النهاية
+- hashtags: من 5 إلى 7 وسوم عربية مفصولة بمسافات، منها وسوم قصص وتراث خليجي
+- arabic_title: عنوان يوتيوب عربي قصصي جذاب بحد أقصى 90 حرفًا، صادق غير مضلل
+- arabic_description: وصف عربي من 3 إلى 4 جمل يوضح صراحة أنها حكاية من التراث الخليجي المتداول تُروى للعبرة والمتعة وليست واقعة مؤكدة
+- arabic_tags: من 8 إلى 10 كلمات مفتاحية عربية مفصولة بفواصل عن القصص والتراث الخليجي
 - arabic_highlight: نفس نص الفيديو القصير (80 إلى 95 كلمة) بصياغة جذابة
 لا تكتب أي شيء خارج JSON."""
 
@@ -233,7 +236,7 @@ def ensure_arabic_font(cache_dir=None, downloader=None):
     project_root = Path(__file__).resolve().parent.parent
     bundled = project_root / "assets" / "fonts" / ARABIC_FONT_FILENAME
     if bundled.is_file() and _font_sha256_ok(bundled):
-        return bundled
+        return _static_extrabold(bundled)
     cache = Path(
         cache_dir
         or os.getenv("FONT_CACHE_DIR", "").strip()
@@ -241,7 +244,7 @@ def ensure_arabic_font(cache_dir=None, downloader=None):
     )
     cached = cache / ARABIC_FONT_FILENAME
     if cached.is_file() and _font_sha256_ok(cached):
-        return cached
+        return _static_extrabold(cached)
     try:
         if downloader is None:
             import urllib.request
@@ -261,9 +264,10 @@ def ensure_arabic_font(cache_dir=None, downloader=None):
         temporary.write_bytes(data)
         temporary.replace(cached)
         print(f"🔤 Arabic font ready: {ARABIC_FONT_FAMILY} ({cached})")
-        return cached
+        return _static_extrabold(cached)
     except Exception as error:  # never fail production over a font
-        print(f"⚠️ Cairo font download failed ({redact_secrets(error)}); "
+        print(f"⚠️⚠️ CAIRO FONT UNAVAILABLE ({redact_secrets(error)}); "
+              "captions/title/thumbnail will NOT use Cairo ExtraBold -- "
               "falling back to a system Arabic font.")
     import glob
 
@@ -273,10 +277,56 @@ def ensure_arabic_font(cache_dir=None, downloader=None):
                 return Path(candidate)
     return None
 
+ARABIC_FONT_STATIC_FILENAME = "CairoExtraBold.ttf"
+
+
+def _static_extrabold(variable_path):
+    """Instantiate a static Cairo ExtraBold TTF from the variable font.
+
+    Run #156 downloaded the variable font fine, and Pillow rendered the
+    title card/thumbnail in ExtraBold by selecting the named instance --
+    but libass (burned captions) matches fonts by family name, and the
+    variable font's family is plain "Cairo", so captions silently fell
+    back to a different font/weight than the title. A static instance
+    whose family is literally "Cairo ExtraBold" makes captions, title
+    card and thumbnail use the identical font. Falls back to the
+    variable file (with a loud log) if fontTools is unavailable.
+    """
+    variable_path = Path(variable_path)
+    static_path = variable_path.with_name(ARABIC_FONT_STATIC_FILENAME)
+    if static_path.is_file() and static_path.stat().st_size > 10000:
+        return static_path
+    try:
+        from fontTools import ttLib
+        from fontTools.varLib.instancer import instantiateVariableFont
+
+        font = ttLib.TTFont(str(variable_path))
+        instantiateVariableFont(font, {"wght": 800, "slnt": 0}, inplace=True)
+        name = font["name"]
+        for name_id, value in (
+            (1, ARABIC_FONT_FAMILY), (2, "Regular"),
+            (4, ARABIC_FONT_FAMILY), (6, "CairoExtraBold"),
+            (16, ARABIC_FONT_FAMILY), (17, "Regular"),
+        ):
+            name.setName(value, name_id, 3, 1, 0x409)
+            name.setName(value, name_id, 1, 0, 0)
+        if "OS/2" in font:
+            font["OS/2"].usWeightClass = 800
+        temporary = static_path.with_name(f".{static_path.name}.tmp")
+        font.save(str(temporary))
+        temporary.replace(static_path)
+        print(f"🔤 Static {ARABIC_FONT_FAMILY} ready: {static_path}")
+        return static_path
+    except Exception as error:
+        print(f"⚠️⚠️ Could not build static Cairo ExtraBold "
+              f"({redact_secrets(error)}); captions may differ from title font.")
+        return variable_path
+
 
 def arabic_font_family(font_path):
     """ASS family name matching the resolved font file."""
-    if font_path and Path(font_path).name == ARABIC_FONT_FILENAME:
+    if font_path and Path(font_path).name in (
+            ARABIC_FONT_FILENAME, ARABIC_FONT_STATIC_FILENAME):
         return ARABIC_FONT_FAMILY
     if font_path and "NotoNaskh" in Path(font_path).name:
         return "Noto Naskh Arabic"
