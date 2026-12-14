@@ -56,12 +56,15 @@ FALLBACK_MODEL_NAMES = tuple(
     if model_name.strip()
 )
 # One fixed Gulf narrator for every story, so the channel is recognised
-# by its voice. ar-KW-FahedNeural is the Kuwaiti male edge-tts voice
-# (verified in the Edge TTS voice list); the workflow's legacy
+# by its voice. ar-SA-HamedNeural is a Gulf male edge-tts voice
+# understood across the Gulf (already used successfully by this
+# project before the Kuwaiti voice was briefly tried and rejected
+# by the channel owner, who wants a general Gulf voice only);
+# the workflow's legacy
 # ARABIC_VOICE env is deliberately not honoured for narration, only an
 # explicit STORY_NARRATOR_VOICE override changes the narrator.
 NARRATOR_VOICE = (
-    os.getenv("STORY_NARRATOR_VOICE", "").strip() or "ar-KW-FahedNeural"
+    os.getenv("STORY_NARRATOR_VOICE", "").strip() or "ar-SA-HamedNeural"
 )
 ARABIC_VOICE = NARRATOR_VOICE
 ARABIC_VOICES = [NARRATOR_VOICE]

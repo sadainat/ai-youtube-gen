@@ -57,15 +57,17 @@ class TestStoryPrompt(unittest.TestCase):
             EXPECTED_TITLES[0], "لا تفتح الباب", "صبي وجدته")
         for needle in ("يُروى أن", "لا ادعاءات غيبية", "عبرة",
                        "بيوت طينية", "لا تفتح الباب", "600 و700",
-                       "التراث الخليجي المتداول"):
+                       "التراث الخليجي المتداول", "فصحى مبسطة",
+                       "تجنّب اللهجة الكويتية"):
             self.assertIn(needle, prompt)
 
 
 class TestFixedNarrator(unittest.TestCase):
-    def test_kuwaiti_narrator_slow_deep_no_random(self):
+    def test_general_gulf_narrator_slow_deep_no_random(self):
         generator = (ROOT / "src/generator.py").read_text(encoding="utf-8")
         main = (ROOT / "main.py").read_text(encoding="utf-8")
-        self.assertIn('"ar-KW-FahedNeural"', generator)
+        self.assertIn('"ar-SA-HamedNeural"', generator)
+        self.assertNotIn('"ar-KW-FahedNeural"', generator)
         self.assertIn('"-8%"', generator)
         self.assertIn('"-6Hz"', generator)
         self.assertIn("selected_voice_ar = NARRATOR_VOICE", main)

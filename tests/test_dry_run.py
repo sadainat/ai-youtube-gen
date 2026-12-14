@@ -37,7 +37,7 @@ sys.modules["src.generator"] = _stub(
     get_pexels_video=Mock(),
     create_video=Mock(),
     YOUR_NAME="test",
-    NARRATOR_VOICE="ar-KW-FahedNeural",
+    NARRATOR_VOICE="ar-SA-HamedNeural",
 )
 sys.modules["src.uploader"] = _stub(
     "src.uploader",

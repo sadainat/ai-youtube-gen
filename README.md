@@ -204,8 +204,10 @@ Meta tokens are sent in the `Authorization` header, never in URLs.
 The channel now publishes Gulf folk tales (حزاوي وسوالف) instead of
 lessons: ten approved stories in `content_plan.json` after the
 already-published archive, told as transmitted folklore («يُروى أن…»)
-with a moral, never as confirmed fact. One fixed Kuwaiti narrator
-(`ar-KW-FahedNeural`, rate -8%, pitch -6Hz) tells every story.
+with a moral, never as confirmed fact. One fixed general-Gulf
+narrator (`ar-SA-HamedNeural`, rate -8%, pitch -6Hz) tells every
+story in simplified Modern Standard Arabic with a general Gulf
+flavour, avoiding any single country's local dialect.
 Captions, title card and thumbnail all use the same Cairo ExtraBold
 font: the code downloads the variable font, verifies its SHA-256, and
 instantiates a static ExtraBold TTF (family literally
