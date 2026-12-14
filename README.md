@@ -80,7 +80,7 @@ The repo is intended to run on a **daily schedule** (for example **7:00 AM UTC**
    - `FACEBOOK_PAGE_ACCESS_TOKEN`
    - `YOUTUBE_CREDENTIALS_JSON`: the complete contents of your local `credentials.json`.
 2. The workflow in `.github/workflows/generate-and-publish.yml` installs Python and FFmpeg, runs `python main.py`, and commits the updated `content_plan.json` so the next run selects the next pending lesson.
-3. Push the workflow to the default branch, then use **Actions → Generate and publish Arabic video → Run workflow** for the first test. Scheduled runs execute at 06:00 UTC.
+3. Push the workflow to the default branch, then use **Actions → Generate and publish Arabic video → Run workflow** for the first test: leave **publish** unchecked (the default) for a safe dry run that produces the lesson without publishing, download the `generated-video-<run>` artifact to preview it, and only re-run with **publish** checked when you want it public. Scheduled runs execute at 06:00 UTC and publish as usual.
 
 Keep all API keys and OAuth files in GitHub Secrets. Do not commit `.env`, `credentials.json`, or client secrets.
 
@@ -128,6 +128,20 @@ python repair_story_upload.py --run-id story_YYYYMMDD_HHMMSS_layan_robot
 
 The repair command reads recorded IDs, uploads only missing destinations, and updates the story manifest after each successful upload. It does not modify `content_plan.json`.
 
+
+## Safe trial run (dry run, no publishing)
+
+Set `DRY_RUN=true` (or run the workflow manually from **Actions → Generate
+and publish Arabic video → Run workflow** with **publish** left unchecked,
+which is the default) to produce the next pending lesson completely --
+real generated scenes, long-form and Shorts videos, thumbnails and
+metadata under `output/` -- while uploading nothing to YouTube, Facebook
+or Instagram and leaving `content_plan.json` untouched, so the same
+lesson is selected again by the next run. Production failures still fail
+the run loudly. In GitHub Actions, download the `generated-video-<run>`
+artifact from the finished run to preview the videos. Scheduled runs
+always publish; a manual run publishes only when **publish** is checked
+explicitly.
 
 ## Cinematic generated scenes
 

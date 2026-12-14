@@ -11,10 +11,15 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 def env_flag(name: str, default: bool) -> bool:
     value = os.getenv(name)
-    if value is None:
+    if value is None or not value.strip():
         return default
     return value.strip().lower() not in {"0", "false", "no", "off"}
 
+
+# Safe trial mode: produce the full lesson (videos, thumbnail, metadata,
+# real generated scenes) but skip every upload and leave content_plan.json
+# untouched, so the result can be previewed before anything goes public.
+DRY_RUN = env_flag("DRY_RUN", default=False)
 
 REQUIRE_REAL_VIDEO = env_flag("REQUIRE_REAL_VIDEO", default=True)
 REQUIRE_FACEBOOK_UPLOAD = env_flag("REQUIRE_FACEBOOK_UPLOAD", default=True)
