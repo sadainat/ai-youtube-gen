@@ -49,27 +49,48 @@ jobs:
           FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
           INSTAGRAM_ACCOUNT_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
           BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-          REQUIRE_REAL_VIDEO: "true"
+          REQUIRE_REAL_VIDEO: "false"
+          GENERATED_SCENES: "true"
+          REQUIRE_GENERATED_SCENES: "false"
+          # Free Cloudflare Workers AI first; Gemini (paid) is opt-in only
+          # and never an automatic fallback. Failure falls back to Pexels.
+          IMAGE_PROVIDER: cloudflare
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_IMAGE_MODEL: "@cf/black-forest-labs/flux-1-schnell"
+          CLOUDFLARE_IMAGE_STEPS: "4"
+          GEMINI_IMAGE_MODEL: gemini-nano-banana-2.1
+          CAPTION_FONT_SIZE: "64"
+          MUSIC_VOLUME: "0.12"
           REQUIRE_FACEBOOK_UPLOAD: "true"
           GEMINI_MODEL: gemini-3.6-flash
           GEMINI_FALLBACK_MODELS: gemini-3.8-flash,gemini-3.5-flash
           ARABIC_VOICE: ar-SA-HamedNeural
         run: |
           test -n "$GOOGLE_API_KEY" || { echo "GOOGLE_API_KEY is not configured"; exit 1; }
-          test -n "$PEXELS_API_KEY" || { echo "PEXELS_API_KEY is not configured. Add it in Settings > Secrets and variables > Actions."; exit 1; }
+          test -n "$PEXELS_API_KEY" || echo "PEXELS_API_KEY is not configured; generated scenes have no stock fallback."
           test -n "$FACEBOOK_PAGE_ID" || { echo "FACEBOOK_PAGE_ID is not configured"; exit 1; }
           test -n "$FACEBOOK_PAGE_ACCESS_TOKEN" || { echo "FACEBOOK_PAGE_ACCESS_TOKEN is not configured"; exit 1; }
-          echo "PEXELS_API_KEY configured; real video clips are required."
+          echo "Cinematic generated scenes enabled (IMAGE_PROVIDER=$IMAGE_PROVIDER); Pexels is the logged fallback."
+          test -n "$CLOUDFLARE_ACCOUNT_ID" -a -n "$CLOUDFLARE_API_TOKEN" || echo "Cloudflare secrets are not configured; scenes will fall back to Pexels."
           set -o pipefail
           python -u main.py 2>&1 | tee github-actions.log
 
+      - name: Run unit tests
+        run: python -m unittest tests.test_cinematic tests.test_generator_retry -v
+
       - name: Save content plan progress
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add content_plan.json
           git diff --cached --quiet || git commit -m "Update published content plan"
-          git push
+          for attempt in 1 2 3; do
+            git pull --rebase origin "${GITHUB_REF_NAME}" && git push && break
+            echo "Push attempt $attempt failed; retrying..."
+            sleep 5
+          done
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
