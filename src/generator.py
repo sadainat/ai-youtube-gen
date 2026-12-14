@@ -700,6 +700,23 @@ def _cover_clip(clip, width, height):
                         width=width, height=height)
 
 
+def apply_edge_fades(clip, index, total, fade=0.4):
+    """Fade only the internal edges of a clip sequence.
+
+    The first clip gets no fade-in and the last no fade-out, so the
+    video's first (and last) frame is a real lit scene instead of pure
+    black. Facebook/Instagram use the first frame as the preview image
+    when no custom cover is set, so a black first frame shows as a
+    black poster before playback. Internal transitions keep their
+    fades; a single-clip video gets no fades at all.
+    """
+    if index > 0:
+        clip = clip.fadein(fade)
+    if index < total - 1:
+        clip = clip.fadeout(fade)
+    return clip
+
+
 def create_video(slide_paths, audio_paths, output_path, video_type,
                  captions=None, allow_images=False, background_music=True,
                  title_card=None):
@@ -768,10 +785,10 @@ def create_video(slide_paths, audio_paths, output_path, video_type,
                     )],
                     size=(width, height),
                 ).set_duration(duration)
-            clips.append(
-                animated.set_duration(duration).set_audio(audio)
-                .fadein(0.4).fadeout(0.4)
-            )
+            clips.append(apply_edge_fades(
+                animated.set_duration(duration).set_audio(audio),
+                index, len(slide_paths),
+            ))
 
         video = concatenate_videoclips(clips, method="compose")
         raw_path = output_path.with_name(f".{output_path.stem}.raw.mp4")
