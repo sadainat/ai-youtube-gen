@@ -1,18 +1,19 @@
 # Gemini YouTube Automation
 
-The project includes a GitHub Actions workflow that runs daily at 7:00 AM UTC. It:
-- Generates lesson scripts using Gemini.
-- Produces long-form and short YouTube videos.
-- Uploads them automatically with appropriate thumbnails and metadata.
+The project includes a GitHub Actions workflow that runs daily at 06:00 UTC. It:
+- Generates a 600-700 word Arabic lesson script (7-9 sections) using Gemini, targeting a 4-5 minute video.
+- Generates a cinematic scene image per section in one fixed visual style (Cloudflare Workers AI free allowance by default), animates it with a slow camera move, and falls back to Pexels stock footage (logged) if image generation fails.
+- Burns large Arabic captions into the video and mixes low dramatic music under the narration (synthesized locally unless `assets/music/drama.mp3` or `MUSIC_PATH` provides a track).
+- Produces long-form and short videos and uploads them to YouTube, Facebook and Instagram, deduplicating every platform id and saving `content_plan.json` atomically after each upload.
 
 ## Project Structure
 ```text
 gemini-youtube-automation/
 ├── .github/
 │   └── workflows/
-│       └── main.yml         # GitHub Actions workflow configuration
+│       └── generate-and-publish.yml  # Daily publishing workflow
 ├── src/                     # Source directory for Python modules
-│   ├── init.py          # Initializes the 'src' package
+│   ├── cinematic.py     # Generated scenes, captions, music, publish state
 │   ├── generator.py         # Code for generating content and video
 │   └── uploader.py          # Code for uploading to YouTube
 ├── .gitignore               # Files and directories to ignore in version control
@@ -73,12 +74,13 @@ The repo is intended to run on a **daily schedule** (for example **7:00 AM UTC**
 
 1. In **Settings → Secrets and variables → Actions**, add these repository secrets:
    - `GOOGLE_API_KEY`
+   - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (free generated scenes)
    - `PEXELS_API_KEY`
    - `FACEBOOK_PAGE_ID`
    - `FACEBOOK_PAGE_ACCESS_TOKEN`
    - `YOUTUBE_CREDENTIALS_JSON`: the complete contents of your local `credentials.json`.
 2. The workflow in `.github/workflows/generate-and-publish.yml` installs Python and FFmpeg, runs `python main.py`, and commits the updated `content_plan.json` so the next run selects the next pending lesson.
-3. Push the workflow to the default branch, then use **Actions → Generate and publish Arabic video → Run workflow** for the first test. Scheduled runs execute at 06:00 UTC.
+3. Push the workflow to the default branch, then use **Actions → Generate and publish Arabic video → Run workflow** for the first test: leave **publish** unchecked (the default) for a safe dry run that produces the lesson without publishing, download the `generated-video-<run>` artifact to preview it, and only re-run with **publish** checked when you want it public. Scheduled runs execute at 06:00 UTC and publish as usual.
 
 Keep all API keys and OAuth files in GitHub Secrets. Do not commit `.env`, `credentials.json`, or client secrets.
 
@@ -125,3 +127,74 @@ python repair_story_upload.py --run-id story_YYYYMMDD_HHMMSS_layan_robot
 ```
 
 The repair command reads recorded IDs, uploads only missing destinations, and updates the story manifest after each successful upload. It does not modify `content_plan.json`.
+
+
+## Safe trial run (dry run, no publishing)
+
+Set `DRY_RUN=true` (or run the workflow manually from **Actions → Generate
+and publish Arabic video → Run workflow** with **publish** left unchecked,
+which is the default) to produce the next pending lesson completely --
+real generated scenes, long-form and Shorts videos, thumbnails and
+metadata under `output/` -- while uploading nothing to YouTube, Facebook
+or Instagram and leaving `content_plan.json` untouched, so the same
+lesson is selected again by the next run. Production failures still fail
+the run loudly. In GitHub Actions, download the `generated-video-<run>`
+artifact from the finished run to preview the videos. Scheduled runs
+always publish; a manual run publishes only when **publish** is checked
+explicitly.
+
+## Cinematic generated scenes
+
+By default (`GENERATED_SCENES=true`) each lesson section gets its own
+generated scene image in one fixed cinematic style. The provider is
+selected with `IMAGE_PROVIDER=cloudflare|gemini|pexels`:
+
+- **`cloudflare` (default when configured, free):** Cloudflare Workers AI
+  model `@cf/black-forest-labs/flux-1-schnell` (FLUX.1 [schnell],
+  Apache-2.0, commercial use allowed). Workers AI includes a free
+  allowance of 10,000 Neurons per day on the Free plan (resets 00:00
+  UTC); one lesson needs roughly 9-11 images, far below that allowance,
+  so no billing or payment card is required. Set
+  `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (token with the
+  Workers AI permission) as GitHub Actions secrets. The token is sent
+  only in the `Authorization` header and redacted from logs.
+- **`gemini` (paid, explicit opt-in only):** `GEMINI_IMAGE_MODEL`
+  (default `gemini-nano-banana-2.1`) using `GOOGLE_API_KEY`; image
+  generation is a paid-tier Gemini capability and needs billing enabled.
+  It is never used as an automatic fallback, so a Cloudflare failure
+  cannot create charges.
+- **`pexels`:** stock footage only, no generated scenes.
+
+Images are cached under `output/scene_cache/` by prompt hash (per
+provider/model). If image generation fails, the run logs the failure and
+falls back to Pexels stock footage so publishing continues. Set
+`REQUIRE_GENERATED_SCENES=true` to make generated scenes mandatory
+instead. `REQUIRE_REAL_VIDEO=true` now only applies when generated
+scenes are disabled.
+
+Captions are burned in at `CAPTION_FONT_SIZE` (default 64) in **Cairo
+ExtraBold** (SIL OFL), which the code downloads at runtime from the
+official `google/fonts` repository, verifies against a pinned SHA-256,
+and caches under `output/font_cache/` -- no workflow or system font
+install is needed, and any download failure falls back to a system
+Arabic font instead of failing the run (`ARABIC_FONT_PATH` /
+`FONT_CACHE_DIR` override the location). The same font is used for the
+centred intro title card (kept clear of the caption zone; the title is
+not duplicated as a bottom caption) and for thumbnails, which use the
+brightest/most contrasty generated scene, brightened and contrast-
+enhanced, with a large auto-fitted Arabic title and a per-lesson file
+name. Arabic text is shaped exactly once: logical order with
+Pillow/libraqm when available, `arabic_reshaper` + `python-bidi`
+otherwise. Scene prompts enforce a historically authentic
+pre-industrial setting (no chimneys, modern objects, wizard hats or
+fantasy). The Short is a real 30-45 second vertical video: the hook
+highlight plus lesson sentences when needed, split into per-scene
+segments with rotating generated scenes, narration and captions.
+
+Publish reliability: every platform id (`youtube_id`,
+`youtube_short_id`, `facebook_id`, `facebook_short_id`, `instagram_id`)
+is checked before uploading and saved to `content_plan.json`
+atomically and immediately after each successful upload. The workflow
+saves the plan even when a run fails (`if: always()`), a required
+platform failure exits non-zero and leaves the lesson incomplete, and
+Meta tokens are sent in the `Authorization` header, never in URLs.
