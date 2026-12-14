@@ -1,5 +1,6 @@
 """Unit tests for the cinematic pipeline helpers (no network, no keys)."""
 
+import base64
 import json
 import os
 import tempfile
@@ -129,7 +130,7 @@ class TestMusicAndCache(unittest.TestCase):
     def test_cached_scene_skips_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
             prompt = cinematic.build_image_prompt("a quiet ancient market")
-            cached = cinematic.scene_cache_path(tmp, prompt, "test-model")
+            cached = cinematic.scene_cache_path(tmp, prompt, "gemini:test-model")
             cached.write_bytes(b"png-bytes")
             result = cinematic.generate_scene_image(
                 "a quiet ancient market", tmp, client=object(),
@@ -142,6 +143,97 @@ class TestMusicAndCache(unittest.TestCase):
             self.assertEqual(cinematic.music_volume(), 0.6)
         with patch.dict(os.environ, {"MUSIC_VOLUME": "loud"}):
             self.assertEqual(cinematic.music_volume(), 0.12)
+
+
+class _FakeResponse:
+    def __init__(self, status_code=200, payload=None, text="", content=b"",
+                 headers=None):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+        self.content = content
+        self.headers = headers or {}
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("no json")
+        return self._payload
+
+
+class TestCloudflareProvider(unittest.TestCase):
+    ENV = {
+        "CLOUDFLARE_ACCOUNT_ID": "acct123",
+        "CLOUDFLARE_API_TOKEN": "cf-secret-token-123",
+    }
+
+    def test_default_provider_is_cloudflare_when_configured(self):
+        with patch.dict(os.environ, self.ENV, clear=False):
+            os.environ.pop("IMAGE_PROVIDER", None)
+            self.assertEqual(cinematic.resolve_image_provider(), "cloudflare")
+
+    def test_default_provider_is_pexels_without_credentials(self):
+        env = {"CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_API_TOKEN": ""}
+        with patch.dict(os.environ, env, clear=False):
+            os.environ.pop("IMAGE_PROVIDER", None)
+            self.assertEqual(cinematic.resolve_image_provider(), "pexels")
+
+    def test_invalid_provider_rejected(self):
+        with self.assertRaises(ValueError):
+            cinematic.resolve_image_provider("bogus")
+
+    def test_cloudflare_success_saves_image_and_keeps_token_in_header(self):
+        calls = {}
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            calls.update(url=url, headers=headers, json=json)
+            return _FakeResponse(payload={
+                "success": True,
+                "result": {"image": base64.b64encode(b"jpeg-bytes").decode()},
+            })
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, self.ENV, clear=False):
+            os.environ.pop("IMAGE_PROVIDER", None)
+            path = cinematic.generate_scene_image(
+                "an ancient library at dawn", tmp, http_post=fake_post
+            )
+            self.assertEqual(path.read_bytes(), b"jpeg-bytes")
+        self.assertIn("/accounts/acct123/ai/run/@cf/black-forest-labs/flux-1-schnell",
+                      calls["url"])
+        self.assertNotIn("cf-secret-token-123", calls["url"])
+        self.assertEqual(calls["headers"]["Authorization"],
+                         "Bearer cf-secret-token-123")
+        self.assertIn("Cinematic", calls["json"]["prompt"])
+        self.assertEqual(calls["json"]["steps"], 4)
+
+    def test_cloudflare_failure_raises_without_token_or_gemini(self):
+        def fake_post(url, headers=None, json=None, timeout=None):
+            return _FakeResponse(
+                status_code=429,
+                text="quota exceeded for cf-secret-token-123",
+            )
+
+        gemini_client = unittest.mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, self.ENV, clear=False):
+            os.environ.pop("IMAGE_PROVIDER", None)
+            with self.assertRaises(RuntimeError) as ctx:
+                cinematic.generate_scene_image(
+                    "an ancient library at dawn", tmp,
+                    http_post=fake_post, provider="cloudflare",
+                )
+        self.assertIn("429", str(ctx.exception))
+        self.assertNotIn("cf-secret-token-123", str(ctx.exception))
+        # Paid Gemini must never be touched as an automatic fallback.
+        gemini_client.assert_not_called()
+
+    def test_pexels_provider_skips_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RuntimeError) as ctx:
+                cinematic.generate_scene_image(
+                    "an ancient library", tmp, provider="pexels"
+                )
+        self.assertIn("Pexels", str(ctx.exception))
 
 
 if __name__ == "__main__":

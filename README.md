@@ -2,7 +2,7 @@
 
 The project includes a GitHub Actions workflow that runs daily at 06:00 UTC. It:
 - Generates a 600-700 word Arabic lesson script (7-9 sections) using Gemini, targeting a 4-5 minute video.
-- Generates a cinematic scene image per section with a Gemini image model in one fixed visual style, animates it with a slow camera move, and falls back to Pexels stock footage (logged) if image generation fails.
+- Generates a cinematic scene image per section in one fixed visual style (Cloudflare Workers AI free allowance by default), animates it with a slow camera move, and falls back to Pexels stock footage (logged) if image generation fails.
 - Burns large Arabic captions into the video and mixes low dramatic music under the narration (synthesized locally unless `assets/music/drama.mp3` or `MUSIC_PATH` provides a track).
 - Produces long-form and short videos and uploads them to YouTube, Facebook and Instagram, deduplicating every platform id and saving `content_plan.json` atomically after each upload.
 
@@ -74,6 +74,7 @@ The repo is intended to run on a **daily schedule** (for example **7:00 AM UTC**
 
 1. In **Settings → Secrets and variables → Actions**, add these repository secrets:
    - `GOOGLE_API_KEY`
+   - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (free generated scenes)
    - `PEXELS_API_KEY`
    - `FACEBOOK_PAGE_ID`
    - `FACEBOOK_PAGE_ACCESS_TOKEN`
@@ -131,16 +132,29 @@ The repair command reads recorded IDs, uploads only missing destinations, and up
 ## Cinematic generated scenes
 
 By default (`GENERATED_SCENES=true`) each lesson section gets its own
-generated scene image (`GEMINI_IMAGE_MODEL`, default
-`gemini-nano-banana-2.1`) using the same `GOOGLE_API_KEY`. Image
-generation is a paid-tier Gemini capability: **the API key's project
-needs billing enabled**, and one lesson costs roughly 9-11 generated
-images (7-9 sections plus intro/outro; the Short reuses a scene).
-Images are cached under `output/scene_cache/` by prompt hash.
+generated scene image in one fixed cinematic style. The provider is
+selected with `IMAGE_PROVIDER=cloudflare|gemini|pexels`:
 
-If image generation fails (for example no billing), the run logs the
-failure and falls back to Pexels stock footage so publishing continues.
-Set `REQUIRE_GENERATED_SCENES=true` to make generated scenes mandatory
+- **`cloudflare` (default when configured, free):** Cloudflare Workers AI
+  model `@cf/black-forest-labs/flux-1-schnell` (FLUX.1 [schnell],
+  Apache-2.0, commercial use allowed). Workers AI includes a free
+  allowance of 10,000 Neurons per day on the Free plan (resets 00:00
+  UTC); one lesson needs roughly 9-11 images, far below that allowance,
+  so no billing or payment card is required. Set
+  `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (token with the
+  Workers AI permission) as GitHub Actions secrets. The token is sent
+  only in the `Authorization` header and redacted from logs.
+- **`gemini` (paid, explicit opt-in only):** `GEMINI_IMAGE_MODEL`
+  (default `gemini-nano-banana-2.1`) using `GOOGLE_API_KEY`; image
+  generation is a paid-tier Gemini capability and needs billing enabled.
+  It is never used as an automatic fallback, so a Cloudflare failure
+  cannot create charges.
+- **`pexels`:** stock footage only, no generated scenes.
+
+Images are cached under `output/scene_cache/` by prompt hash (per
+provider/model). If image generation fails, the run logs the failure and
+falls back to Pexels stock footage so publishing continues. Set
+`REQUIRE_GENERATED_SCENES=true` to make generated scenes mandatory
 instead. `REQUIRE_REAL_VIDEO=true` now only applies when generated
 scenes are disabled.
 

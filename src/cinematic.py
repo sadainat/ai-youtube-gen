@@ -386,7 +386,7 @@ def finalize_video(input_path, output_path, ass_path=None, music_path=None,
 
 
 # --------------------------------------------------------------------------
-# Generated scene images (Gemini image models) with hash cache
+# Generated scene images (Cloudflare free / Gemini paid) with hash cache
 # --------------------------------------------------------------------------
 
 def scene_cache_path(cache_dir, prompt, model_name):
@@ -424,23 +424,185 @@ def _extract_image_bytes(response):
     return None
 
 
-def generate_scene_image(scene_prompt, cache_dir, client=None, model_name=None):
+DEFAULT_CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+DEFAULT_GEMINI_IMAGE_MODEL = "gemini-nano-banana-2.1"
+IMAGE_PROVIDERS = ("cloudflare", "gemini", "pexels")
+
+
+def cloudflare_credentials():
+    return (
+        os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(),
+        os.getenv("CLOUDFLARE_API_TOKEN", "").strip(),
+    )
+
+
+def resolve_image_provider(provider=None):
+    """Resolve IMAGE_PROVIDER, defaulting to free Cloudflare when configured.
+
+    Gemini (paid) is only ever used when explicitly selected; it is never
+    an automatic fallback, so a Cloudflare failure cannot create charges.
+    """
+    selected = str(
+        provider if provider is not None else os.getenv("IMAGE_PROVIDER", "")
+    ).strip().lower()
+    if selected:
+        if selected not in IMAGE_PROVIDERS:
+            raise ValueError(
+                f"IMAGE_PROVIDER must be one of {IMAGE_PROVIDERS}, "
+                f"got {selected!r}."
+            )
+        return selected
+    account_id, api_token = cloudflare_credentials()
+    return "cloudflare" if account_id and api_token else "pexels"
+
+
+def _save_scene_bytes(cache_path, image_bytes, provider_label):
+    temporary = cache_path.with_name(f".{cache_path.name}.tmp")
+    temporary.write_bytes(image_bytes)
+    temporary.replace(cache_path)
+    print(f"🖼️ Generated cinematic scene ({provider_label}): {cache_path.name}")
+    return cache_path
+
+
+def _cloudflare_image_bytes(prompt, http_post=None):
+    """Call Cloudflare Workers AI REST API for one FLUX.1 [schnell] image.
+
+    Documented surface (developers.cloudflare.com/workers-ai/models/
+    flux-1-schnell): POST /client/v4/accounts/{account_id}/ai/run/{model}
+    with a Bearer token and JSON {"prompt": ..., "steps": ...}; the image
+    comes back base64-encoded (result.image in the REST envelope). The
+    token travels only in the Authorization header and is redacted from
+    every error message.
+    """
+    account_id, api_token = cloudflare_credentials()
+    if not account_id or not api_token:
+        raise RuntimeError(
+            "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required "
+            "for IMAGE_PROVIDER=cloudflare."
+        )
+    model_name = (
+        os.getenv("CLOUDFLARE_IMAGE_MODEL", DEFAULT_CLOUDFLARE_IMAGE_MODEL)
+        .strip()
+        or DEFAULT_CLOUDFLARE_IMAGE_MODEL
+    )
+    try:
+        steps = int(os.getenv("CLOUDFLARE_IMAGE_STEPS", "4") or 4)
+    except ValueError:
+        steps = 4
+    steps = max(1, min(8, steps))  # documented maximum for flux-1-schnell
+    url = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        f"{account_id}/ai/run/{model_name}"
+    )
+    if http_post is None:
+        import requests
+
+        http_post = requests.post
+    try:
+        response = http_post(
+            url,
+            headers={
+                "Authorization": f"Bearer {api_token}",
+                "Content-Type": "application/json",
+            },
+            json={"prompt": prompt[:2048], "steps": steps},
+            timeout=120,
+        )
+    except Exception as error:
+        raise RuntimeError(
+            "Cloudflare Workers AI request failed: "
+            + redact_secrets(error, extra_secrets=[api_token])
+        ) from error
+    status = int(getattr(response, "status_code", 0) or 0)
+    if status != 200:
+        detail = redact_secrets(
+            getattr(response, "text", "") or "", extra_secrets=[api_token]
+        )[:500]
+        raise RuntimeError(
+            f"Cloudflare Workers AI returned HTTP {status}: {detail}"
+        )
+    content_type = ""
+    headers = getattr(response, "headers", None) or {}
+    try:
+        content_type = str(headers.get("Content-Type", "")).lower()
+    except AttributeError:
+        content_type = ""
+    if content_type.startswith("image/") and getattr(response, "content", None):
+        return bytes(response.content)
+    try:
+        payload = response.json()
+    except Exception as error:
+        raise RuntimeError(
+            "Cloudflare Workers AI returned a non-JSON response."
+        ) from error
+    result = payload.get("result") if isinstance(payload, dict) else None
+    encoded = None
+    if isinstance(result, dict):
+        encoded = result.get("image")
+    if not encoded and isinstance(payload, dict):
+        encoded = payload.get("image")
+    if not encoded:
+        detail = redact_secrets(payload, extra_secrets=[api_token])[:500]
+        raise RuntimeError(
+            f"Cloudflare Workers AI returned no image: {detail}"
+        )
+    import base64
+
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except Exception as error:
+        raise RuntimeError(
+            "Cloudflare Workers AI returned invalid base64 image data."
+        ) from error
+
+
+def generate_scene_image(scene_prompt, cache_dir, client=None, model_name=None,
+                         provider=None, http_post=None):
     """Generate one cinematic scene image, cached by prompt hash.
 
+    Provider selection: IMAGE_PROVIDER=cloudflare|gemini|pexels. Default
+    is Cloudflare Workers AI (free daily allowance) when its credentials
+    are configured, otherwise Pexels stock footage. Gemini is paid and is
+    used only when explicitly selected -- a Cloudflare failure raises so
+    the caller falls back to Pexels (logged), never to paid Gemini.
     Raises on failure; the caller decides whether to fall back to stock
     footage or abort (REQUIRE_GENERATED_SCENES).
     """
-    model_name = (
-        model_name
-        or os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-2.1").strip()
-        or "gemini-nano-banana-2.1"
-    )
+    # Backwards compatibility: an explicit client/model means Gemini.
+    if provider is None and (client is not None or model_name):
+        provider = "gemini"
+    provider = resolve_image_provider(provider)
+    if provider == "pexels":
+        raise RuntimeError(
+            "IMAGE_PROVIDER=pexels (or Cloudflare credentials are not "
+            "configured); using Pexels stock footage instead of a "
+            "generated scene."
+        )
+    if provider == "cloudflare":
+        model_name = (
+            os.getenv("CLOUDFLARE_IMAGE_MODEL", DEFAULT_CLOUDFLARE_IMAGE_MODEL)
+            .strip()
+            or DEFAULT_CLOUDFLARE_IMAGE_MODEL
+        )
+    else:
+        model_name = (
+            model_name
+            or os.getenv("GEMINI_IMAGE_MODEL", DEFAULT_GEMINI_IMAGE_MODEL).strip()
+            or DEFAULT_GEMINI_IMAGE_MODEL
+        )
     prompt = build_image_prompt(scene_prompt)
-    cache_path = scene_cache_path(cache_dir, prompt, model_name)
+    cache_path = scene_cache_path(cache_dir, prompt, f"{provider}:{model_name}")
     if cache_path.is_file() and cache_path.stat().st_size > 0:
         print(f"🖼️ Reusing cached generated scene: {cache_path.name}")
         return cache_path
     cache_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if provider == "cloudflare":
+        return _save_scene_bytes(
+            cache_path,
+            _cloudflare_image_bytes(prompt, http_post=http_post),
+            "cloudflare",
+        )
 
     if client is None:
         from google import genai
@@ -492,11 +654,7 @@ def generate_scene_image(scene_prompt, cache_dir, client=None, model_name=None):
             "Gemini image generation returned no image"
             + (f" ({'; '.join(errors)})" if errors else "")
         )
-    temporary = cache_path.with_name(f".{cache_path.name}.tmp")
-    temporary.write_bytes(image_bytes)
-    temporary.replace(cache_path)
-    print(f"🖼️ Generated cinematic scene: {cache_path.name}")
-    return cache_path
+    return _save_scene_bytes(cache_path, image_bytes, "gemini")
 
 
 def cover_crop(image, width, height):

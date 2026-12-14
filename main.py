@@ -15,6 +15,7 @@ from src.cinematic import (
     mark_published,
     pending_publish_fields,
     redact_secrets,
+    resolve_image_provider,
 )
 from src.config import (
     GENERATED_SCENES,
@@ -55,6 +56,18 @@ def validate_runtime():
         missing.append("PEXELS_API_KEY (مطلوب للفيديو الحقيقي)")
     if GENERATED_SCENES and not os.getenv("PEXELS_API_KEY", "").strip():
         print("ℹ️ PEXELS_API_KEY غير مضبوط: لا يوجد رجوع احتياطي لمقاطع حقيقية عند فشل توليد المشاهد.")
+    if GENERATED_SCENES:
+        try:
+            provider = resolve_image_provider()
+        except ValueError as error:
+            missing.append(str(error))
+        else:
+            print(f"🖼️ Image provider: {provider}")
+            if provider == "cloudflare" and not (
+                os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+                and os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+            ):
+                print("⚠️ IMAGE_PROVIDER=cloudflare لكن CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN غير مضبوطين: سيرجع كل مشهد إلى Pexels.")
     if not shutil.which("ffmpeg"):
         missing.append("ffmpeg")
     if REQUIRE_REAL_VIDEO and not shutil.which("ffprobe"):
@@ -201,9 +214,11 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None, save_state=N
                         f"Generated scene failed for section {i + 1} and "
                         f"REQUIRE_GENERATED_SCENES=true: {message}"
                     ) from error
+                # Fallback is Pexels stock footage only -- never paid
+                # Gemini -- so a free-provider failure cannot bill us.
                 print(
                     f"⚠️ Generated scene failed for section {i + 1} "
-                    f"({message}); falling back to stock footage."
+                    f"({message}); falling back to Pexels stock footage."
                 )
         if generated_scene:
             slide_paths.append(generated_scene)
