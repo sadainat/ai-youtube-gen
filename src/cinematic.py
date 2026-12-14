@@ -23,8 +23,13 @@ from pathlib import Path
 SCENE_STYLE = (
     "Cinematic film still, warm golden light, dark carved wood, rich "
     "historical detail, dramatic chiaroscuro lighting, shallow depth of "
-    "field, photorealistic, 16:9 widescreen composition, no text, no "
-    "letters, no readable calligraphy, no watermark, no logo"
+    "field, photorealistic, 16:9 widescreen composition, historically "
+    "authentic pre-industrial setting, period-accurate clothing and "
+    "architecture, no text, no letters, no readable calligraphy, no "
+    "watermark, no logo, no industrial chimneys, no smokestacks, no "
+    "factories, no modern objects, no modern clothing, no electricity, "
+    "no vehicles, no fantasy, no wizard hats, no pointed hats, no magic, "
+    "no anachronisms"
 )
 
 PUBLISH_ID_FIELDS = (
@@ -110,14 +115,14 @@ def lesson_content_prompt(lesson_title: str) -> str:
 - long_form_slides: من 7 إلى 9 أقسام، مجموع كلمات حقل content فيها بين 600 و700 كلمة عربية (فيديو من 4 إلى 5 دقائق)، ولكل قسم:
   - title: عنوان عربي قصير للقسم (أقل من 90 حرفًا)
   - content: نص التعليق الصوتي العربي للقسم (من 70 إلى 95 كلمة)
-  - image_prompt: وصف مشهد بصري بالإنجليزية من 15 إلى 40 كلمة يصف بدقة ما يحدث في هذا القسم تحديدًا (المكان والشخصيات والحركة والإضاءة)، دون أي نص مكتوب داخل الصورة
+  - image_prompt: وصف مشهد بصري بالإنجليزية من 15 إلى 40 كلمة يصف بدقة ما يحدث في هذا القسم تحديدًا (المكان والشخصيات والحركة والإضاءة)، بأجواء تاريخية أصيلة وملابس وعمارة مطابقة للعصر، دون أي نص مكتوب داخل الصورة، ودون مداخن أو عناصر صناعية أو حديثة أو قبعات ساحر أو خيال
   - search_query: كلمة أو كلمتان بالإنجليزية للبحث عن فيديو خلفية احتياطي
-- short_form_highlight: ملخص عربي جذاب من جملة أو جملتين
+- short_form_highlight: نص تعليق عربي جذاب للفيديو القصير من 80 إلى 95 كلمة (نحو 35 ثانية نطقًا)، يبدأ بخطّاف قوي ويلخص القصة
 - hashtags: من 5 إلى 7 وسوم عربية مفصولة بمسافات
 - arabic_title: عنوان يوتيوب عربي جذاب ومحسّن لمحركات البحث بحد أقصى 90 حرفًا، صادق غير مضلل
 - arabic_description: وصف عربي من 3 إلى 4 جمل محسّن لمحركات البحث
 - arabic_tags: من 8 إلى 10 كلمات مفتاحية عربية مفصولة بفواصل
-- arabic_highlight: ملخص عربي جذاب من جملة أو جملتين للفيديو القصير
+- arabic_highlight: نفس نص الفيديو القصير (80 إلى 95 كلمة) بصياغة جذابة
 لا تكتب أي شيء خارج JSON."""
 
 
@@ -181,6 +186,250 @@ def redact_secrets(text, extra_secrets=()) -> str:
 
 
 # --------------------------------------------------------------------------
+# Arabic font: Cairo ExtraBold (OFL), fetched at runtime with a pinned hash
+# --------------------------------------------------------------------------
+# The workflow file cannot be changed from here and snapshot pushes cannot
+# carry binary files, so the font is downloaded by the code itself from the
+# official google/fonts repository, verified against a pinned SHA-256, and
+# cached under output/font_cache/. Any failure falls back to a local system
+# Arabic font (or libass/Pillow defaults) instead of failing the run.
+ARABIC_FONT_FAMILY = "Cairo ExtraBold"
+ARABIC_FONT_FILENAME = "Cairo[slnt,wght].ttf"
+ARABIC_FONT_URL = (
+    "https://raw.githubusercontent.com/google/fonts/main/ofl/cairo/"
+    "Cairo%5Bslnt%2Cwght%5D.ttf"
+)
+ARABIC_FONT_SHA256 = (
+    "667c987182391c91f4e57a2f455b1794fb5e3ee6ca4ef3383e86bb690fa9c964"
+)
+_SYSTEM_FONT_PATTERNS = (
+    "/usr/share/fonts/**/NotoSansArabic-Bold.ttf",
+    "/usr/share/fonts/**/NotoSansArabic-ExtraBold.ttf",
+    "/usr/share/fonts/**/NotoNaskhArabic-Bold.ttf",
+    "/usr/share/fonts/**/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/**/LiberationSans-Bold.ttf",
+)
+
+
+def _font_sha256_ok(path):
+    try:
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return digest == ARABIC_FONT_SHA256
+
+
+def ensure_arabic_font(cache_dir=None, downloader=None):
+    """Return a local Cairo font path, downloading+verifying if needed.
+
+    Resolution order: ``ARABIC_FONT_PATH`` override, a bundled
+    ``assets/fonts/`` copy, the verified cache, a fresh verified download,
+    then any system Arabic font. Returns ``None`` only when nothing at all
+    is available (callers then use platform defaults).
+    """
+    override = os.getenv("ARABIC_FONT_PATH", "").strip()
+    if override and Path(override).is_file():
+        return Path(override)
+    project_root = Path(__file__).resolve().parent.parent
+    bundled = project_root / "assets" / "fonts" / ARABIC_FONT_FILENAME
+    if bundled.is_file() and _font_sha256_ok(bundled):
+        return bundled
+    cache = Path(
+        cache_dir
+        or os.getenv("FONT_CACHE_DIR", "").strip()
+        or project_root / "output" / "font_cache"
+    )
+    cached = cache / ARABIC_FONT_FILENAME
+    if cached.is_file() and _font_sha256_ok(cached):
+        return cached
+    try:
+        if downloader is None:
+            import urllib.request
+
+            def downloader(url):
+                request = urllib.request.Request(
+                    url, headers={"User-Agent": "ai-youtube-gen/1.0"}
+                )
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return response.read()
+
+        data = downloader(ARABIC_FONT_URL)
+        if hashlib.sha256(data).hexdigest() != ARABIC_FONT_SHA256:
+            raise ValueError("downloaded Cairo font failed SHA-256 check")
+        cache.mkdir(parents=True, exist_ok=True)
+        temporary = cached.with_name(f".{cached.name}.tmp")
+        temporary.write_bytes(data)
+        temporary.replace(cached)
+        print(f"🔤 Arabic font ready: {ARABIC_FONT_FAMILY} ({cached})")
+        return cached
+    except Exception as error:  # never fail production over a font
+        print(f"⚠️ Cairo font download failed ({redact_secrets(error)}); "
+              "falling back to a system Arabic font.")
+    import glob
+
+    for pattern in _SYSTEM_FONT_PATTERNS:
+        for candidate in sorted(glob.glob(pattern, recursive=True)):
+            if Path(candidate).is_file():
+                return Path(candidate)
+    return None
+
+
+def arabic_font_family(font_path):
+    """ASS family name matching the resolved font file."""
+    if font_path and Path(font_path).name == ARABIC_FONT_FILENAME:
+        return ARABIC_FONT_FAMILY
+    if font_path and "NotoNaskh" in Path(font_path).name:
+        return "Noto Naskh Arabic"
+    if font_path and "NotoSansArabic" in Path(font_path).name:
+        return "Noto Sans Arabic"
+    return "Arial"
+
+
+# --------------------------------------------------------------------------
+# Short-form planning: a real 30-45 second vertical video
+# --------------------------------------------------------------------------
+
+# Arabic neural TTS at the configured rate speaks roughly this fast; the
+# old highlight alone (~25 words) produced only a ~10 second short.
+WORDS_PER_SECOND = 2.45
+SHORT_TARGET_WORDS = 92   # ~37 seconds
+SHORT_MIN_WORDS = 74      # ~30 seconds
+SHORT_MAX_WORDS = 110     # ~45 seconds
+
+
+def estimate_speech_seconds(text):
+    return _word_count(text) / WORDS_PER_SECOND
+
+
+def _sentences(text):
+    return [
+        part.strip()
+        for part in re.split(r"(?<=[.!؟?؛])\s+", " ".join(str(text or "").split()))
+        if part.strip()
+    ]
+
+
+def plan_short_segments(highlight, section_texts=()):
+    """Build a 30-45s short script split into per-scene segments.
+
+    Starts from the highlight (the hook); if it is shorter than ~30s of
+    speech, whole sentences from the lesson sections are appended until
+    the target length is reached, never exceeding ~45s. Segments are
+    grouped to roughly 9-13 seconds each so several scenes can rotate
+    under the narration instead of one static image.
+    """
+    sentences = _sentences(highlight)
+    seen = {sentence for sentence in sentences}
+    words = sum(_word_count(sentence) for sentence in sentences)
+    if words < SHORT_MIN_WORDS:
+        for section in section_texts or ():
+            for sentence in _sentences(section):
+                if sentence in seen:
+                    continue
+                sentence_words = _word_count(sentence)
+                if words + sentence_words > SHORT_MAX_WORDS and words >= SHORT_MIN_WORDS:
+                    continue
+                sentences.append(sentence)
+                seen.add(sentence)
+                words += sentence_words
+                if words >= SHORT_TARGET_WORDS:
+                    break
+            if words >= SHORT_TARGET_WORDS:
+                break
+    if not sentences:
+        sentences = ["قصة تاريخية مذهلة تستحق المشاهدة."]
+    segments, current = [], []
+    for sentence in sentences:
+        candidate = current + [sentence]
+        if current and estimate_speech_seconds(" ".join(candidate)) > 13:
+            segments.append(" ".join(current))
+            current = [sentence]
+        else:
+            current = candidate
+    if current:
+        segments.append(" ".join(current))
+    return segments
+
+
+def pick_evenly_spaced(items, count):
+    """Pick ``count`` items spread across ``items`` (repeating if needed)."""
+    items = list(items or ())
+    if not items or count <= 0:
+        return []
+    if count == 1:
+        return [items[len(items) // 2]]
+    picked = []
+    for index in range(count):
+        position = round(index * (len(items) - 1) / (count - 1))
+        picked.append(items[position])
+    return picked
+
+
+# --------------------------------------------------------------------------
+# Thumbnail scene choice + title-card geometry
+# --------------------------------------------------------------------------
+
+def image_brightness_stats(path):
+    """Return (mean luminance, contrast stddev) of an image, 0-255."""
+    from PIL import Image
+
+    with Image.open(path) as image:
+        gray = image.convert("L")
+        gray.thumbnail((160, 160))
+        histogram = gray.histogram()
+    total = sum(histogram) or 1
+    mean = sum(level * count for level, count in enumerate(histogram)) / total
+    variance = (
+        sum(count * (level - mean) ** 2 for level, count in enumerate(histogram))
+        / total
+    )
+    return mean, math.sqrt(variance)
+
+
+def thumbnail_scene_score(path):
+    """Higher is better: bright (capped, not blown out) and contrasty."""
+    mean, stddev = image_brightness_stats(path)
+    return 0.65 * min(mean, 185.0) + 0.55 * stddev
+
+
+def choose_thumbnail_scene(paths):
+    """Pick the brightest/most contrasty scene instead of the first one.
+
+    The intro scene is often the darkest frame of the lesson, which made
+    near-black thumbnails; unreadable candidates are skipped.
+    """
+    best, best_score = None, None
+    for path in paths or ():
+        if not path or not Path(path).is_file():
+            continue
+        try:
+            score = thumbnail_scene_score(path)
+        except Exception:
+            continue
+        if best_score is None or score > best_score:
+            best, best_score = path, score
+    return best
+
+
+def title_card_layout(width, height, line_count, font_size):
+    """Safe centred title-card block, clear of the caption zone.
+
+    Returns (left, top, right, bottom) for the text block: horizontally
+    centred with >=8% side margins, vertically centred around 40% of the
+    height, and never extending below 68% so burned-in captions at the
+    bottom can never overlap it.
+    """
+    line_height = int(font_size * 1.3)
+    block_height = max(line_height, line_count * line_height)
+    centre_y = int(height * 0.40)
+    top = max(int(height * 0.10), centre_y - block_height // 2)
+    bottom = min(top + block_height, int(height * 0.68))
+    top = max(int(height * 0.08), bottom - block_height)
+    margin = int(width * 0.08)
+    return margin, top, width - margin, bottom
+
+
+# --------------------------------------------------------------------------
 # Captions: large burned-in Arabic subtitles (ASS)
 # --------------------------------------------------------------------------
 
@@ -207,7 +456,8 @@ def _ass_timestamp(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:05.2f}"
 
 
-def build_ass_captions(sections, width=1920, height=1080, font_size=None):
+def build_ass_captions(sections, width=1920, height=1080, font_size=None,
+                       font_name=ARABIC_FONT_FAMILY):
     """Build ASS subtitles from [(narration_text, duration_seconds), ...].
 
     Timing inside a section is proportional to chunk length. The style is
@@ -226,8 +476,8 @@ def build_ass_captions(sections, width=1920, height=1080, font_size=None):
         "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
         "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Default,Arial,{font_size},&H00FFFFFF,&H000000FF,"
-        "&H00000000,&HA0000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,70,1\n\n"
+        f"Style: Default,{font_name},{font_size},&H00FFFFFF,&H000000FF,"
+        "&H00000000,&HA0000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,80,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, "
         "MarginV, Effect, Text\n"
@@ -340,7 +590,7 @@ def music_volume() -> float:
 
 
 def finalize_video(input_path, output_path, ass_path=None, music_path=None,
-                   volume=None):
+                   volume=None, fonts_dir=None):
     """Burn captions and duck dramatic music under the narration.
 
     One ffmpeg pass: ASS subtitles on the video, sidechain compression so
@@ -353,7 +603,21 @@ def finalize_video(input_path, output_path, ass_path=None, music_path=None,
     filters = []
     if ass_path and Path(ass_path).is_file():
         escaped = str(ass_path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-        filters.append(f"[0:v]subtitles='{escaped}'[vout]")
+        subtitle_filter = f"subtitles='{escaped}'"
+        # Point libass at the downloaded Cairo font so captions render in
+        # Cairo ExtraBold even though it is not installed system-wide.
+        if fonts_dir is None:
+            font_path = ensure_arabic_font(
+                cache_dir=Path(output_path).parent / "font_cache"
+            )
+            fonts_dir = font_path.parent if font_path else None
+        if fonts_dir and Path(fonts_dir).is_dir():
+            escaped_dir = (
+                str(fonts_dir).replace("\\", "/")
+                .replace(":", "\\:").replace("'", "\\'")
+            )
+            subtitle_filter += f":fontsdir='{escaped_dir}'"
+        filters.append(f"[0:v]{subtitle_filter}[vout]")
         video_map = "[vout]"
     else:
         video_map = "0:v"

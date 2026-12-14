@@ -72,7 +72,10 @@ def make_content():
         "long_form_slides": [
             {
                 "title": "القسم الأول",
-                "content": "نص عربي للتعليق الصوتي",
+                "content": " ".join(
+                    f"في بغداد ازدهرت مكتبة عظيمة جمعت علماء العالم وترجمت كتب الحضارات في المرحلة {index}."
+                    for index in range(8)
+                ),
                 "image_prompt": "ancient library hall at dawn",
                 "search_query": "ancient library",
             }
@@ -158,6 +161,15 @@ class TestDryRun(DryRunTestBase):
         # Full production happened, including generated scenes.
         self.assertTrue(self.mocks["generate_scene_image"].called)
         self.assertEqual(self.mocks["create_video"].call_count, 2)
+        long_call, short_call = self.mocks["create_video"].call_args_list
+        # Intro title card, and no duplicated title caption at the bottom.
+        self.assertEqual(long_call.kwargs["title_card"], "مكتبة الحكمة المحترقة")
+        self.assertEqual(long_call.kwargs["captions"][0], "")
+        # Short is multi-segment (30-45s), not one 10-second clip.
+        short_slides, short_audios = short_call.args[0], short_call.args[1]
+        self.assertGreaterEqual(len(short_slides), 2)
+        self.assertEqual(len(short_slides), len(short_audios))
+        self.assertEqual(len(short_slides), len(short_call.kwargs["captions"]))
         self.assertTrue(Path(result["long_video"]).is_file())
         self.assertTrue(Path(result["short_video"]).is_file())
         self.assertTrue(Path(result["long_thumbnail"]).is_file())

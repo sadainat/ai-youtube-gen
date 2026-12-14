@@ -26,15 +26,18 @@ from moviepy.editor import (
     concatenate_videoclips,
     vfx,
 )
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, features
 from pydub import AudioSegment
 
 from src.cinematic import (
+    arabic_font_family,
     build_ass_captions,
     cover_crop,
+    ensure_arabic_font,
     finalize_video,
     lesson_content_prompt,
     resolve_music_path,
+    title_card_layout,
     validate_lesson_content,
 )
 from src.config import PROJECT_ROOT, REQUIRE_REAL_VIDEO
@@ -405,27 +408,147 @@ def get_pexels_video(query, video_type, output_path):
     return get_archive_video(archive_query, output_path)
 
 
+_ARABIC_FONT_PATH = None
+_ARABIC_FONT_TRIED = False
+
+
+def _arabic_font_path():
+    """Resolve Cairo ExtraBold once (download+verify, cached, fallback)."""
+    global _ARABIC_FONT_PATH, _ARABIC_FONT_TRIED
+    if not _ARABIC_FONT_TRIED:
+        _ARABIC_FONT_TRIED = True
+        _ARABIC_FONT_PATH = ensure_arabic_font(
+            cache_dir=PROJECT_ROOT / "output" / "font_cache"
+        )
+    return _ARABIC_FONT_PATH
+
+
 def _font(size):
+    font_path = _arabic_font_path()
+    for candidate in (font_path, FONT_FILE):
+        if candidate and Path(candidate).is_file():
+            try:
+                font = ImageFont.truetype(str(candidate), size)
+            except OSError:
+                continue
+            # Cairo ships as a variable font; select ExtraBold explicitly.
+            try:
+                font.set_variation_by_name("ExtraBold")
+            except Exception:
+                pass
+            return font
     try:
-        return ImageFont.truetype(str(FONT_FILE), size)
-    except OSError:
+        return ImageFont.load_default(size=size)
+    except TypeError:
         return ImageFont.load_default()
 
 
+# Pillow builds with libraqm shape and reorder Arabic themselves; feeding
+# them reshaped+bidi-reversed text double-reverses it (the reversed,
+# disconnected thumbnail title). Only reshape when raqm is unavailable.
+_HAS_RAQM = features.check("raqm")
+
+
 def _rtl(text):
-    return get_display(arabic_reshaper.reshape(str(text)))
+    """Display form for the current Pillow build (logical text if raqm)."""
+    text = str(text)
+    if _HAS_RAQM:
+        return text
+    return get_display(arabic_reshaper.reshape(text))
+
+
+def _text_kwargs():
+    return {"direction": "rtl", "language": "ar"} if _HAS_RAQM else {}
+
+
+def _text_width(draw, text, font):
+    box = draw.textbbox((0, 0), _rtl(text), font=font, **_text_kwargs())
+    return box[2] - box[0]
+
+
+def _draw_centered(draw, centre_x, y, text, font, **kwargs):
+    draw.text(
+        (centre_x, y), _rtl(text), font=font, anchor="ma",
+        **_text_kwargs(), **kwargs,
+    )
 
 
 def _wrap(draw, text, font, max_width):
+    """Wrap logical-order text; lines stay logical for _draw_centered."""
     lines, current = [], ""
     for word in str(text).split():
         candidate = f"{current} {word}".strip()
-        if current and draw.textbbox((0, 0), candidate, font=font)[2] > max_width:
+        if current and _text_width(draw, candidate, font) > max_width:
             lines.append(current)
             current = word
         else:
             current = candidate
-    return [_rtl(line) for line in (lines + [current] if current else [""])]
+    return lines + [current] if current else [""]
+
+
+def _fit_title(draw, title, max_width, max_lines, start_size, min_size=54):
+    """Largest font size whose wrapped title fits width and line count."""
+    size = start_size
+    while size > min_size:
+        font = _font(size)
+        lines = _wrap(draw, title, font, max_width)
+        if len(lines) <= max_lines:
+            return font, lines, size
+        size -= 6
+    font = _font(min_size)
+    return font, _wrap(draw, title, font, max_width)[:max_lines], min_size
+
+
+def enhance_thumbnail_background(image):
+    """Lift dark scenes so thumbnails read at phone size."""
+    gray = image.convert("L")
+    histogram = gray.histogram()
+    total = sum(histogram) or 1
+    mean = sum(level * count for level, count in enumerate(histogram)) / total
+    brightness = 1.45 if mean < 70 else 1.28 if mean < 105 else 1.12 if mean < 140 else 1.0
+    enhanced = ImageEnhance.Brightness(image).enhance(brightness)
+    enhanced = ImageEnhance.Contrast(enhanced).enhance(1.14)
+    enhanced = ImageEnhance.Color(enhanced).enhance(1.10)
+    return ImageEnhance.Sharpness(enhanced).enhance(1.15)
+
+
+def render_title_card(background, title, width, height):
+    """Centred, safe-area title card over a darkened scene.
+
+    The title sits around 40% of the height inside a translucent panel
+    with generous margins, well clear of the caption zone at the bottom,
+    so it can never be cropped or overlap the burned-in subtitles.
+    """
+    image = cover_crop(background.convert("RGB"), width, height)
+    image = ImageEnhance.Brightness(image).enhance(0.62)
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    font, lines, size = _fit_title(
+        draw, title, width * 0.80, max_lines=3,
+        start_size=112 if width >= height else 96,
+    )
+    left, top, right, bottom = title_card_layout(width, height, len(lines), size)
+    pad_x, pad_y = int(width * 0.045), int(size * 0.55)
+    draw.rounded_rectangle(
+        (left - pad_x // 2, top - pad_y, right + pad_x // 2, bottom + pad_y // 2),
+        radius=36, fill=(8, 6, 4, 165),
+    )
+    gold = (232, 184, 75, 255)
+    rule_width = min(220, width // 6)
+    draw.rectangle(
+        ((width - rule_width) // 2, top - pad_y // 2,
+         (width + rule_width) // 2, top - pad_y // 2 + 10),
+        fill=gold,
+    )
+    line_height = int(size * 1.3)
+    y = top + max(0, (bottom - top - line_height * len(lines)) // 2)
+    for line in lines:
+        _draw_centered(
+            draw, width / 2, y, line, font, fill=(255, 255, 255, 255),
+            stroke_width=3, stroke_fill=(0, 0, 0, 255),
+        )
+        y += line_height
+    return Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
 
 
 def _fallback_background(width, height, title):
@@ -495,26 +618,29 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
         background = get_pexels_image(title, video_type) or _fallback_background(width, height, title)
     background = cover_crop(background, width, height)
     if is_thumbnail:
-        image = background.convert("RGB")
-        # Darken the lower half so the Arabic title stays readable.
+        # Brighten/contrast first (the chosen scene may still be moody),
+        # then a gentler lower gradient so the scene stays visible.
+        image = enhance_thumbnail_background(background.convert("RGB"))
         overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         overlay_draw = ImageDraw.Draw(overlay)
-        for y in range(height // 3, height):
-            alpha = int(200 * (y - height // 3) / max(1, height - height // 3))
+        gradient_top = int(height * 0.45)
+        for y in range(gradient_top, height):
+            alpha = int(175 * (y - gradient_top) / max(1, height - gradient_top))
             overlay_draw.line((0, y, width, y), fill=(0, 0, 0, alpha))
         image = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
         draw = ImageDraw.Draw(image)
-        title_font = _font(118 if video_type == "long" else 104)
-        lines = _wrap(draw, title, title_font, width * 0.88)[:3]
-        line_height = 140 if video_type == "long" else 126
-        y = height - 90 - line_height * len(lines)
+        title_font, lines, size = _fit_title(
+            draw, title, width * 0.88, max_lines=3,
+            start_size=118 if video_type == "long" else 104,
+        )
+        line_height = int(size * 1.28)
+        y = height - 70 - line_height * len(lines)
         draw.rectangle((int(width * 0.06), y - 34, int(width * 0.06) + 180, y - 22),
                        fill=(232, 184, 75))
         for line in lines:
-            box = draw.textbbox((0, 0), line, font=title_font)
-            draw.text(
-                ((width - box[2] + box[0]) / 2, y), line, font=title_font,
-                fill="white", stroke_width=3, stroke_fill=(0, 0, 0),
+            _draw_centered(
+                draw, width / 2, y, line, title_font, fill="white",
+                stroke_width=4, stroke_fill=(0, 0, 0),
             )
             y += line_height
         suffix = f"_{output_name}" if output_name else f"_{int(time.time())}"
@@ -533,22 +659,22 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
     title_lines = _wrap(draw, title, title_font, width * 0.86)
     y = (header_height - len(title_lines) * 90) / 2
     for line in title_lines:
-        box = draw.textbbox((0, 0), line, font=title_font)
-        draw.text(((width - box[2] + box[0]) / 2, y), line, font=title_font, fill="white")
+        _draw_centered(draw, width / 2, y, line, title_font, fill="white")
         y += 90
     y = header_height + 100
     for line in _wrap(draw, (slide_content or {}).get("content", ""), content_font, width * 0.84):
-        box = draw.textbbox((0, 0), line, font=content_font)
-        draw.text(((width - box[2] + box[0]) / 2, y), line, font=content_font, fill=(230, 230, 230))
+        _draw_centered(draw, width / 2, y, line, content_font, fill=(230, 230, 230))
         y += 60
     footer_height = int(height * 0.06)
     draw.rectangle((0, height - footer_height, width, height), fill=(25, 40, 65))
-    draw.text((40, height - footer_height + 12), _rtl("SARD"), font=footer_font, fill=(180, 180, 180))
+    draw.text((40, height - footer_height + 12), "SARD", font=footer_font, fill=(180, 180, 180))
     if total_slides:
-        marker = _rtl(f"الشريحة {slide_number} من {total_slides}")
-        box = draw.textbbox((0, 0), marker, font=footer_font)
-        draw.text((width - box[2] - 40, height - footer_height + 12), marker,
-                  font=footer_font, fill=(180, 180, 180))
+        marker = f"الشريحة {slide_number} من {total_slides}"
+        draw.text(
+            (width - 40, height - footer_height + 12), _rtl(marker),
+            font=footer_font, fill=(180, 180, 180), anchor="ra",
+            **_text_kwargs(),
+        )
     path = output_dir / f"slide_{slide_number:02d}.png"
     image.save(path)
     return str(path)
@@ -563,7 +689,8 @@ def _cover_clip(clip, width, height):
 
 
 def create_video(slide_paths, audio_paths, output_path, video_type,
-                 captions=None, allow_images=False, background_music=True):
+                 captions=None, allow_images=False, background_music=True,
+                 title_card=None):
     """Combine generated scenes (or stock clips) with narration.
 
     Images get a slow alternating zoom/pan, every clip is cover-cropped
@@ -607,7 +734,12 @@ def create_video(slide_paths, audio_paths, output_path, video_type,
                         f"Image fallback is disabled for real-video mode: {slide_path}"
                     )
                 with Image.open(slide_path) as scene:
-                    framed = cover_crop(scene.convert("RGB"), width, height)
+                    if title_card and index == 0:
+                        framed = render_title_card(
+                            scene, title_card, width, height
+                        )
+                    else:
+                        framed = cover_crop(scene.convert("RGB"), width, height)
                 framed_path = output_path.parent / f".framed_{output_path.stem}_{index}.png"
                 framed.save(framed_path)
                 temp_images.append(framed_path)
@@ -640,7 +772,10 @@ def create_video(slide_paths, audio_paths, output_path, video_type,
             ass_path = output_path.with_suffix(".ass")
             sections = list(zip(captions, durations))
             ass_path.write_text(
-                build_ass_captions(sections, width=width, height=height),
+                build_ass_captions(
+                    sections, width=width, height=height,
+                    font_name=arabic_font_family(_arabic_font_path()),
+                ),
                 encoding="utf-8",
             )
         music_path = None
@@ -650,8 +785,12 @@ def create_video(slide_paths, audio_paths, output_path, video_type,
             )
             print(f"🎼 Dramatic music: {music_path} (synthesized={synthesized})")
         try:
-            finalize_video(raw_path, output_path, ass_path=ass_path,
-                           music_path=music_path)
+            font_path = _arabic_font_path()
+            finalize_video(
+                raw_path, output_path, ass_path=ass_path,
+                music_path=music_path,
+                fonts_dir=font_path.parent if font_path else None,
+            )
         finally:
             raw_path.unlink(missing_ok=True)
     finally:

@@ -10,10 +10,14 @@ from pathlib import Path
 
 from src.cinematic import (
     atomic_write_json,
+    choose_thumbnail_scene,
+    estimate_speech_seconds,
     generate_scene_image,
     is_lesson_complete,
     mark_published,
     pending_publish_fields,
+    pick_evenly_spaced,
+    plan_short_segments,
     redact_secrets,
     resolve_image_provider,
 )
@@ -271,26 +275,49 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
 
     long_video_path = OUTPUT_DIR / f"long_video_{unique_id}.mp4"
     print(f"🎥 Creating long video at: {long_video_path}")
+    # The intro shows a centred title card, so its caption slot stays
+    # empty: the title is never duplicated at the bottom over subtitles.
+    long_captions = ["", *slide_scripts_ar[1:]]
     create_video(
         slide_paths, slide_audio_paths_ar, long_video_path, 'long',
-        captions=slide_scripts_ar, allow_images=True,
+        captions=long_captions, allow_images=True,
+        title_card=lesson['title'],
     )
+    thumbnail_scene = choose_thumbnail_scene(scene_images)
     long_thumb_path = generate_visuals(
         output_dir=OUTPUT_DIR, video_type='long',
         thumbnail_title=lesson['title'],
-        background_path=scene_images[0] if scene_images else None,
+        background_path=thumbnail_scene,
         output_name=unique_id,
     )
 
     print("\n--- Producing Short Video ---")
-    short_script_ar = lesson_content.get('arabic_highlight') or lesson_content.get('short_form_highlight', '')
-    short_audio_ar = text_to_speech(
-        short_script_ar, OUTPUT_DIR / f"short_audio_{unique_id}_ar.mp3",
-        voice=selected_voice_ar,
+    # 30-45 second short: hook highlight plus lesson sentences when the
+    # highlight alone is too short, split into per-scene segments each
+    # with its own narration, caption chunk and vertical scene.
+    short_segments = plan_short_segments(
+        lesson_content.get('arabic_highlight')
+        or lesson_content.get('short_form_highlight', ''),
+        [slide.get('content', '') for slide in lesson_content['long_form_slides']],
     )
+    short_script_ar = " ".join(short_segments)
+    print(
+        f"⏱️ Short script: {len(short_segments)} segments, "
+        f"~{estimate_speech_seconds(short_script_ar):.0f}s estimated"
+    )
+    short_audio_paths = [
+        text_to_speech(
+            segment,
+            OUTPUT_DIR / f"short_audio_{unique_id}_{index + 1}_ar.mp3",
+            voice=selected_voice_ar,
+        )
+        for index, segment in enumerate(short_segments)
+    ]
     if scene_images:
-        # Reuse a generated scene, cover-cropped to vertical in create_video.
-        short_media_path = scene_images[len(scene_images) // 2]
+        # Rotate several generated scenes, cover-cropped to vertical.
+        short_media_paths = pick_evenly_spaced(
+            scene_images, len(short_segments)
+        )
     else:
         short_slide_path = None
         if not REQUIRE_REAL_VIDEO:
@@ -311,16 +338,17 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
                     f"لم يتم العثور على مقطع فيديو حقيقي للفيديو القصير: {lesson['title']}"
                 )
             short_media_path = short_slide_path
+        short_media_paths = [short_media_path] * len(short_segments)
     short_video_path = OUTPUT_DIR / f"short_video_{unique_id}.mp4"
     print(f"🎥 Creating short video at: {short_video_path}")
     create_video(
-        [short_media_path], [short_audio_ar], short_video_path, 'short',
-        captions=[short_script_ar], allow_images=True,
+        short_media_paths, short_audio_paths, short_video_path, 'short',
+        captions=short_segments, allow_images=True,
     )
     short_thumb_path = generate_visuals(
         output_dir=OUTPUT_DIR, video_type='short',
         thumbnail_title=f"نصيحة سريعة: {lesson['title']}",
-        background_path=scene_images[0] if scene_images else None,
+        background_path=thumbnail_scene,
         output_name=unique_id,
     )
 

@@ -172,11 +172,24 @@ falls back to Pexels stock footage so publishing continues. Set
 instead. `REQUIRE_REAL_VIDEO=true` now only applies when generated
 scenes are disabled.
 
-Captions are burned in at `CAPTION_FONT_SIZE` (default 64). Dramatic
-music comes from `MUSIC_PATH` or `assets/music/drama.mp3` when present,
-otherwise an original synthesized bed is rendered locally; it is ducked
-under the narration at `MUSIC_VOLUME` (default 0.12). Thumbnails use a
-generated scene with a large Arabic title and a per-lesson file name.
+Captions are burned in at `CAPTION_FONT_SIZE` (default 64) in **Cairo
+ExtraBold** (SIL OFL), which the code downloads at runtime from the
+official `google/fonts` repository, verifies against a pinned SHA-256,
+and caches under `output/font_cache/` -- no workflow or system font
+install is needed, and any download failure falls back to a system
+Arabic font instead of failing the run (`ARABIC_FONT_PATH` /
+`FONT_CACHE_DIR` override the location). The same font is used for the
+centred intro title card (kept clear of the caption zone; the title is
+not duplicated as a bottom caption) and for thumbnails, which use the
+brightest/most contrasty generated scene, brightened and contrast-
+enhanced, with a large auto-fitted Arabic title and a per-lesson file
+name. Arabic text is shaped exactly once: logical order with
+Pillow/libraqm when available, `arabic_reshaper` + `python-bidi`
+otherwise. Scene prompts enforce a historically authentic
+pre-industrial setting (no chimneys, modern objects, wizard hats or
+fantasy). The Short is a real 30-45 second vertical video: the hook
+highlight plus lesson sentences when needed, split into per-scene
+segments with rotating generated scenes, narration and captions.
 
 Publish reliability: every platform id (`youtube_id`,
 `youtube_short_id`, `facebook_id`, `facebook_short_id`, `instagram_id`)

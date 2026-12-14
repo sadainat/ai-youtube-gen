@@ -54,6 +54,13 @@ class TestValidation(unittest.TestCase):
         self.assertIn("Cinematic", prompt)
         self.assertIn("no text", prompt)
 
+    def test_prompt_forbids_anachronisms_and_fantasy(self):
+        prompt = cinematic.build_image_prompt("scholars in an ancient library")
+        for banned in ("no industrial chimneys", "no smokestacks",
+                       "no modern objects", "no wizard hats", "no fantasy",
+                       "period-accurate"):
+            self.assertIn(banned, prompt)
+
 
 class TestPublishState(unittest.TestCase):
     def test_pending_fields_lists_missing_platforms(self):
@@ -106,7 +113,7 @@ class TestCaptions(unittest.TestCase):
             [("هذا نص عربي للترجمة الظاهرة على الشاشة", 10.0),
              ("وهذا قسم ثان من التعليق الصوتي", 8.0)]
         )
-        self.assertIn("Style: Default,Arial,64", ass)
+        self.assertIn("Style: Default,Cairo ExtraBold,64", ass)
         self.assertIn("Dialogue: 0,0:00:00.00", ass)
         self.assertIn("0:00:18.00", ass)
 
@@ -234,6 +241,104 @@ class TestCloudflareProvider(unittest.TestCase):
                     "an ancient library", tmp, provider="pexels"
                 )
         self.assertIn("Pexels", str(ctx.exception))
+
+
+class TestFontShortAndThumbnail(unittest.TestCase):
+    def test_font_download_is_hash_verified_and_cached(self):
+        import hashlib
+
+        payload = b"fake-font-bytes"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            cinematic, "ARABIC_FONT_SHA256", hashlib.sha256(payload).hexdigest()
+        ), patch.dict(os.environ, {"ARABIC_FONT_PATH": ""}):
+            path = cinematic.ensure_arabic_font(
+                cache_dir=tmp, downloader=lambda url: payload
+            )
+            self.assertEqual(path.read_bytes(), payload)
+            # Second call uses the verified cache, no download needed.
+            def boom(url):
+                raise AssertionError("must not download again")
+
+            self.assertEqual(
+                cinematic.ensure_arabic_font(cache_dir=tmp, downloader=boom),
+                path,
+            )
+            self.assertEqual(
+                cinematic.arabic_font_family(path), "Cairo ExtraBold"
+            )
+
+    def test_font_bad_hash_falls_back_without_raising(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, {"ARABIC_FONT_PATH": ""}
+        ):
+            path = cinematic.ensure_arabic_font(
+                cache_dir=tmp, downloader=lambda url: b"corrupt"
+            )
+            # Either a system font or None -- never the corrupt download.
+            self.assertTrue(path is None or path.is_file())
+            self.assertFalse((Path(tmp) / cinematic.ARABIC_FONT_FILENAME).exists())
+
+    def test_short_plan_reaches_30_to_45_seconds(self):
+        highlight = "في قلب بغداد ازدهر بيت الحكمة كأعظم حاضنة فكرية في التاريخ."
+        sections = [
+            " ".join(
+                f"جملة تاريخية مهمة عن المكتبة والعلماء والترجمة في العهد {index}."
+                for index in range(6)
+            ),
+            " ".join(
+                f"ثم جاء الحصار المدمر فاحترقت آلاف المجلدات النفيسة في العام {index}."
+                for index in range(6)
+            ),
+        ]
+        segments = cinematic.plan_short_segments(highlight, sections)
+        seconds = cinematic.estimate_speech_seconds(" ".join(segments))
+        self.assertGreaterEqual(seconds, 28)
+        self.assertLessEqual(seconds, 46)
+        self.assertGreaterEqual(len(segments), 3)
+        self.assertTrue(segments[0].startswith("في قلب بغداد"))
+
+    def test_short_plan_keeps_long_highlight(self):
+        highlight = " ".join(["كلمة"] * 90) + "."
+        segments = cinematic.plan_short_segments(highlight, ["نص إضافي."])
+        self.assertNotIn("إضافي", " ".join(segments))
+
+    def test_pick_evenly_spaced(self):
+        self.assertEqual(
+            cinematic.pick_evenly_spaced(["a", "b", "c", "d", "e"], 3),
+            ["a", "c", "e"],
+        )
+        self.assertEqual(cinematic.pick_evenly_spaced([], 3), [])
+
+    def test_choose_thumbnail_scene_prefers_bright_contrasty(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dark = Path(tmp) / "dark.png"
+            bright = Path(tmp) / "bright.png"
+            Image.new("RGB", (200, 120), (12, 10, 8)).save(dark)
+            image = Image.new("RGB", (200, 120), (210, 170, 90))
+            for x in range(0, 200, 20):
+                for y in range(120):
+                    image.putpixel((x, y), (60, 40, 20))
+            image.save(bright)
+            self.assertEqual(
+                cinematic.choose_thumbnail_scene([dark, bright]), bright
+            )
+            self.assertIsNone(cinematic.choose_thumbnail_scene([]))
+            self.assertIsNone(
+                cinematic.choose_thumbnail_scene([Path(tmp) / "missing.png"])
+            )
+
+    def test_title_card_layout_is_safe_and_clear_of_captions(self):
+        for width, height in ((1920, 1080), (1080, 1920)):
+            left, top, right, bottom = cinematic.title_card_layout(
+                width, height, line_count=3, font_size=112
+            )
+            self.assertGreaterEqual(left, width * 0.07)
+            self.assertLessEqual(right, width * 0.93)
+            self.assertGreaterEqual(top, height * 0.07)
+            # Captions live in the bottom ~20%; the card must end above.
+            self.assertLessEqual(bottom, height * 0.70)
 
 
 if __name__ == "__main__":
