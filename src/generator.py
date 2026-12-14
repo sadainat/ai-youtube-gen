@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import random
 import shutil
 import subprocess
@@ -54,10 +55,20 @@ FALLBACK_MODEL_NAMES = tuple(
     ).split(",")
     if model_name.strip()
 )
-ARABIC_VOICE = os.getenv("ARABIC_VOICE", "ar-SA-HamedNeural").strip() or "ar-SA-HamedNeural"
-ARABIC_VOICES = [
-    "ar-SA-HamedNeural",
-]
+# One fixed Gulf narrator for every story, so the channel is recognised
+# by its voice. ar-KW-FahedNeural is the Kuwaiti male edge-tts voice
+# (verified in the Edge TTS voice list); the workflow's legacy
+# ARABIC_VOICE env is deliberately not honoured for narration, only an
+# explicit STORY_NARRATOR_VOICE override changes the narrator.
+NARRATOR_VOICE = (
+    os.getenv("STORY_NARRATOR_VOICE", "").strip() or "ar-KW-FahedNeural"
+)
+ARABIC_VOICE = NARRATOR_VOICE
+ARABIC_VOICES = [NARRATOR_VOICE]
+# Storytelling delivery: slower and deeper than the old lesson pace
+# (+5% / -3Hz), with natural pauses added between sentences.
+NARRATOR_RATE = os.getenv("STORY_NARRATOR_RATE", "").strip() or "-8%"
+NARRATOR_PITCH = os.getenv("STORY_NARRATOR_PITCH", "").strip() or "-6Hz"
 ENGLISH_VOICES = [
     "en-US-GuyNeural",
     "en-US-JennyNeural",
@@ -202,15 +213,14 @@ def _validate_generated_content(content):
     return validate_lesson_content(content)
 
 
-def generate_lesson_content(lesson_title):
+def generate_lesson_content(lesson_title, hook="", story_brief=""):
     return _validate_generated_content(
-        _generate_json(lesson_content_prompt(lesson_title))
+        _generate_json(lesson_content_prompt(lesson_title, hook, story_brief))
     )
 
 
-def generate_story_content(story_title):
-    prompt = f"اكتب قصة عربية تعليمية خيالية ومؤثرة بعنوان {story_title!r} لقناة مطوري الذكاء الاصطناعي. اجعل القصة مناسبة للعائلة، وبها بداية ومشكلة ومحاولات وفشل وتعلم وحل ونهاية ملهمة. اشرح من خلال الأحداث كيف يتعلم الإنسان أو الروبوت من الأخطاء، من دون ادعاء أن الأحداث حقيقية. أعد JSON صحيحًا فقط يحتوي على long_form_slides (من 7 إلى 9 أقسام، مجموع كلمات content فيها بين 600 و700 كلمة، لكل منها title وcontent بالعربية وimage_prompt بالإنجليزية يصف مشهد القسم بصريًا من 15 إلى 40 كلمة دون نص داخل الصورة، وsearch_query بالإنجليزية، وكل قسم مشهد متتابع قابل للسرد الصوتي)، وshort_form_highlight (ملخص عربي جذاب من جملة أو جملتين يصلح لفيديو قصير)، وhashtags (من 5 إلى 7 وسوم عربية مفصولة بمسافات). لا تكتب أي شرح خارج JSON، ولا تستخدم الإنجليزية إلا داخل المصطلحات التقنية التي يصعب ترجمتها."
-    return _validate_generated_content(_generate_json(prompt))
+def generate_story_content(story_title, hook="", story_brief=""):
+    return generate_lesson_content(story_title, hook, story_brief)
 
 
 def text_to_speech(text, output_path, voice=None):
@@ -219,9 +229,11 @@ def text_to_speech(text, output_path, voice=None):
     temporary_mp3 = output_path.with_name(output_path.stem + "_temp.mp3")
     wav_path = output_path.with_suffix(".wav")
     clean_text = str(text).replace("#", "").replace("*", "").strip()
-    selected_voice = voice or ARABIC_VOICE
+    selected_voice = voice or NARRATOR_VOICE
+    # Natural storytelling pauses: a breath after sentence punctuation.
+    clean_text = re.sub(r"([.!؟?؛])\s+", r"\1 … ", clean_text)
     try:
-        asyncio.run(edge_tts.Communicate(clean_text, selected_voice, rate="+5%", pitch="-3Hz").save(str(temporary_mp3)))
+        asyncio.run(edge_tts.Communicate(clean_text, selected_voice, rate=NARRATOR_RATE, pitch=NARRATOR_PITCH).save(str(temporary_mp3)))
         AudioSegment.from_mp3(temporary_mp3).export(wav_path, format="wav", codec="pcm_s16le")
         return wav_path
     except Exception as error:

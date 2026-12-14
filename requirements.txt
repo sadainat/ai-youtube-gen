@@ -1,27 +1,16 @@
-# Gemini API and Google Auth
 google-genai
 google-api-python-client
 google-auth-httplib2
 google-auth-oauthlib
-
-# Text-to-Speech and Video Editing
 gTTS
 edge-tts
 moviepy==1.0.3
-
-# For Pexels API
 requests
-
-# For image processing (e.g., slides, thumbnails)
 Pillow==9.5.0
-
-# ✅ For MP3 to WAV conversion
 pydub
 arabic-reshaper
 python-bidi
-
-# Load local .env configuration without overriding shell variables
 python-dotenv
-
-# Vercel Blob for temporary video hosting (Instagram upload)
 vercel-blob
+# Static Cairo ExtraBold instance for unified captions/title font
+fonttools
