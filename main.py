@@ -393,7 +393,8 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
         return {**metadata, "metadata_file": str(metadata_file)}
 
     print("\n📤 Publishing (deduplicated per platform)...")
-    long_desc = f"{arabic_desc}\n\n{hashtags}"
+                            DESCRIPTION_FOOTER    =    "\n\nإفصاح:    تم    إنتاج    هذا    المحتوى    بمساعدة    الذكاء    الاصطناعي    في    النص    والصوت    والصورة،    مع    مراجعة    بشرية    قبل    النشر.\nقناتنا    على    YouTube:    https://www.youtube.com/@sardTime"
+    long_desc = f"{arabic_desc}\n\n{hashtags}"    +    DESCRIPTION_FOOTER
     highlight = " ".join(
         (lesson_content.get('arabic_highlight')
          or lesson_content.get('short_form_highlight') or '').split()
@@ -425,7 +426,7 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
         f"{lesson_content.get('arabic_highlight', highlight)}\n\n"
         f"شاهد الفيديو الكامل: https://www.youtube.com/watch?v={long_video_id}\n\n"
         f"{hashtags}"
-    )
+    )    +    DESCRIPTION_FOOTER
     if lesson.get('youtube_short_id'):
         print(f"ℹ️ YouTube Short already published: {lesson['youtube_short_id']}")
     else:
@@ -450,7 +451,7 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
     else:
         try:
             instagram_id = upload_to_instagram(
-                short_video_path, f"{short_title}\n\n{hashtags}",
+                short_video_path, f"{short_title}\n\n{hashtags}"    +    DESCRIPTION_FOOTER,
                 thumbnail_path=short_thumb_path,
             )
             if instagram_id:
