@@ -393,7 +393,9 @@ def produce_lesson_videos(lesson, lesson_content=None, run_id=None,
         return {**metadata, "metadata_file": str(metadata_file)}
 
     print("\n📤 Publishing (deduplicated per platform)...")
-                            DESCRIPTION_FOOTER    =    "\n\nإفصاح:    تم    إنتاج    هذا    المحتوى    بمساعدة    الذكاء    الاصطناعي    في    النص    والصوت    والصورة،    مع    مراجعة    بشرية    قبل    النشر.\nقناتنا    على    YouTube:    https://www.youtube.com/@sardTime"
+    DESCRIPTION_FOOTER = ("\n\nإفصاح: تم إنتاج هذا المحتوى بمساعدة الذكاء الاصطناعي "
+                          "في النص والصوت والصورة.\n"
+                          "قناتنا على YouTube: https://www.youtube.com/@sardTime")
     long_desc = f"{arabic_desc}\n\n{hashtags}"    +    DESCRIPTION_FOOTER
     highlight = " ".join(
         (lesson_content.get('arabic_highlight')
